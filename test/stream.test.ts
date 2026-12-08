@@ -4,7 +4,7 @@ import { parseCatalog } from "../src/catalog.js";
 import { createActualyzeProvider } from "../src/provider.js";
 import { jsonResponse, modelEntry } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://acme.actualyze.ai/openai/v1";
 
 function sseResponse(): Response {
 	const events = [
@@ -64,7 +64,7 @@ describe("native guarded OpenAI streaming", () => {
 		const result = await controller.provider
 			.streamSimple(model, normalizeContext(context), {
 				apiKey: "stream-secret",
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "acme" },
 				maxTokens: 64,
 				fetch: async () => {
 					throw new Error("caller fetch must not bypass the provider guard");
@@ -103,7 +103,7 @@ describe("native guarded OpenAI streaming", () => {
 		{ env: {}, message: /missing its resolved endpoint/u },
 		{ env: { ACTUALYZE_TARGET: "-" }, message: /missing its resolved endpoint/u },
 		{
-			env: { ACTUALYZE_TARGET: "customer", ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
+			env: { ACTUALYZE_TARGET: "acme", ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
 			message: /different endpoints/u,
 		},
 	])("refuses a request whose env is $env before sending the key", ({ env, message }) => {
@@ -131,7 +131,7 @@ describe("native guarded OpenAI streaming", () => {
 		const result = await controller.provider
 			.streamSimple(model, normalizeContext(context), {
 				apiKey: secret,
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "acme" },
 				maxRetries: 0,
 			})
 			.result();
@@ -147,7 +147,7 @@ describe("native guarded OpenAI streaming", () => {
 		expect(() =>
 			controller.provider.streamSimple(stale, normalizeContext({ messages: [] }), {
 				apiKey: "new-target-secret",
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "acme" },
 			}),
 		).toThrow(/another target/u);
 		expect(network).not.toHaveBeenCalled();

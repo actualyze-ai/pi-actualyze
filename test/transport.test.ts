@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGuardedFetch, createLoopbackDispatcher, getJson, loopbackLookup } from "../src/transport.js";
 import { jsonResponse } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://acme.actualyze.ai/openai/v1";
 
 interface Recorder {
 	origin: string;
@@ -46,7 +46,7 @@ describe("guarded Actualyze transport", () => {
 	it("rejects malformed and non-HTTPS base URLs before dispatch", () => {
 		const underlying = vi.fn<typeof fetch>();
 		expect(() => createGuardedFetch("not a URL", underlying)).toThrow(/request URL is invalid/u);
-		expect(() => createGuardedFetch("http://customer.actualyze.ai/openai/v1", underlying)).toThrow(
+		expect(() => createGuardedFetch("http://acme.actualyze.ai/openai/v1", underlying)).toThrow(
 			/base URL must use HTTPS/u,
 		);
 		expect(underlying).not.toHaveBeenCalled();
@@ -61,10 +61,10 @@ describe("guarded Actualyze transport", () => {
 		expect(underlying.mock.calls[0]?.[1]?.redirect).toBe("error");
 
 		for (const url of [
-			"http://customer.actualyze.ai/openai/v1/models",
+			"http://acme.actualyze.ai/openai/v1/models",
 			"https://evil.example/openai/v1/models",
-			"https://customer.actualyze.ai/openai/v10/models",
-			"https://customer.actualyze.ai/models",
+			"https://acme.actualyze.ai/openai/v10/models",
+			"https://acme.actualyze.ai/models",
 		]) {
 			await expect(guarded(url)).rejects.toThrow(/outside the configured endpoint/u);
 		}
@@ -82,7 +82,7 @@ describe("guarded Actualyze transport", () => {
 			"https://127.0.0.1:8080/openai/v1/models",
 			"http://127.0.0.1:8081/openai/v1/models",
 			"http://localhost:8080/openai/v1/models",
-			"http://customer.actualyze.ai/openai/v1/models",
+			"http://acme.actualyze.ai/openai/v1/models",
 		]) {
 			await expect(guarded(url)).rejects.toThrow(/outside the configured endpoint/u);
 		}
@@ -251,13 +251,13 @@ describe("catalog JSON requests", () => {
 		const secret = "cause-chain-secret";
 		const guarded = createGuardedFetch(baseUrl, async () => {
 			throw new TypeError("fetch failed", {
-				cause: Object.assign(new Error("getaddrinfo ENOTFOUND customer.actualyze.ai"), { code: "ENOTFOUND" }),
+				cause: Object.assign(new Error("getaddrinfo ENOTFOUND acme.actualyze.ai"), { code: "ENOTFOUND" }),
 			});
 		});
 		const error = await getJson(`${baseUrl}/models`, secret, {
 			fetch: guarded,
 		}).catch((value: unknown) => value);
-		expect(String(error)).toContain("fetch failed: getaddrinfo ENOTFOUND customer.actualyze.ai");
+		expect(String(error)).toContain("fetch failed: getaddrinfo ENOTFOUND acme.actualyze.ai");
 		expect(String(error)).not.toContain(secret);
 	});
 
@@ -469,7 +469,7 @@ describe("plain HTTP to a loopback endpoint", () => {
 		await expect(createGuardedFetch(baseUrl)(`${baseUrl}/models`)).rejects.toThrow(
 			/failed before receiving a response/u,
 		);
-		expect(proxy.seen).toEqual(["CONNECT customer.actualyze.ai:443"]);
+		expect(proxy.seen).toEqual(["CONNECT acme.actualyze.ai:443"]);
 	});
 
 	it("reaches a localhost endpoint through the system resolver", async () => {

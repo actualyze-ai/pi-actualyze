@@ -4,7 +4,7 @@ import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, MAX_MODEL_ID_LENGTH } from 
 import representativeCatalog from "./fixtures/actualyze-catalog.json";
 import { modelEntry } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://acme.actualyze.ai/openai/v1";
 
 describe("Actualyze catalog conversion", () => {
 	it("preserves exact membership and maps supported metadata", () => {

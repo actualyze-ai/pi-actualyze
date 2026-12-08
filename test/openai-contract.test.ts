@@ -12,10 +12,10 @@ import { parseCatalog } from "../src/catalog.js";
 import { createActualyzeProvider } from "../src/provider.js";
 import { modelEntry } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://acme.actualyze.ai/openai/v1";
 const requestOptions = {
 	apiKey: "contract-secret",
-	env: { ACTUALYZE_TARGET: "customer" },
+	env: { ACTUALYZE_TARGET: "acme" },
 } as const;
 
 function sse(events: unknown[]): Response {

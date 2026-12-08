@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { actualyzeBaseUrl, endpointLabel, normalizeBaseUrl, normalizeTarget, validateApiKey } from "../src/endpoint.js";
 
 describe("Actualyze endpoint configuration", () => {
-	it.each(["a", "customer", "TEAM-42", `a${"b".repeat(61)}z`])("accepts and canonicalizes %s", (value) => {
+	it.each(["a", "acme", "TEAM-42", `a${"b".repeat(61)}z`])("accepts and canonicalizes %s", (value) => {
 		expect(normalizeTarget(value)).toBe(value.toLowerCase());
 	});
 
 	it.each([
 		"",
-		" customer",
-		"customer ",
+		" acme",
+		"acme ",
 		"foo.bar",
 		"https://foo",
 		"foo/path",
@@ -27,7 +27,7 @@ describe("Actualyze endpoint configuration", () => {
 	});
 
 	it("constructs the fixed production endpoint", () => {
-		expect(actualyzeBaseUrl("Customer")).toBe("https://customer.actualyze.ai/openai/v1");
+		expect(actualyzeBaseUrl("Acme")).toBe("https://acme.actualyze.ai/openai/v1");
 	});
 
 	describe("when validating a full base URL", () => {

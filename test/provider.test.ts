@@ -35,7 +35,7 @@ function requestedHost(call: Parameters<typeof fetch> | undefined): string | und
 	return new URL(input instanceof Request ? input.url : input).hostname;
 }
 
-function credential(target = "customer", key = "secret"): ApiKeyCredential {
+function credential(target = "acme", key = "secret"): ApiKeyCredential {
 	return { type: "api_key", key, env: { ACTUALYZE_TARGET: target } };
 }
 
@@ -159,7 +159,7 @@ describe("native Actualyze provider auth", () => {
 		const { provider } = createActualyzeProvider();
 		await expect(
 			provider.auth.apiKey?.resolve({
-				ctx: authContext({ ACTUALYZE_TARGET: "customer" }),
+				ctx: authContext({ ACTUALYZE_TARGET: "acme" }),
 				credential: { type: "api_key", key: "bad key" },
 				signal: new AbortController().signal,
 			}),
@@ -170,7 +170,7 @@ describe("native Actualyze provider auth", () => {
 		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 		const controller = createActualyzeProvider({
 			fetch: network,
-			target: () => "Customer",
+			target: () => "Acme",
 		});
 		const answers = ["login-secret"];
 		const interaction: AuthInteraction = {
@@ -181,7 +181,7 @@ describe("native Actualyze provider auth", () => {
 
 		await expect(
 			controller.provider.auth.apiKey?.login?.(interaction as AuthInteraction & { signal: AbortSignal }),
-		).resolves.toEqual(credential("customer", "login-secret"));
+		).resolves.toEqual(credential("acme", "login-secret"));
 		expect(controller.getModels().map((model) => model.id)).toEqual(["model-a", "model-b"]);
 		expect(network).toHaveBeenCalledOnce();
 		expect(new Headers(network.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer login-secret");
@@ -191,7 +191,7 @@ describe("native Actualyze provider auth", () => {
 		const network = vi.fn<typeof fetch>();
 		const controller = createActualyzeProvider({
 			fetch: network,
-			target: () => " customer ",
+			target: () => " acme ",
 		});
 		const interaction = keyInteraction("secret");
 		const login = controller.provider.auth.apiKey?.login?.(interaction);
@@ -801,7 +801,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const matching = {
 			...modelEntry("cached"),
 		};
-		const [cachedModel] = parseCatalog({ data: [matching] }, "https://customer.actualyze.ai/openai/v1");
+		const [cachedModel] = parseCatalog({ data: [matching] }, "https://acme.actualyze.ai/openai/v1");
 		const publications: ModelsPublication[] = [];
 		await controller.provider.refreshModels?.(
 			refreshContext({
@@ -849,7 +849,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 
 	it("deletes a same-target cache that holds a non-chat model entry", async () => {
 		const controller = createActualyzeProvider();
-		const [chat] = parseCatalog({ data: [modelEntry("chat")] }, "https://customer.actualyze.ai/openai/v1");
+		const [chat] = parseCatalog({ data: [modelEntry("chat")] }, "https://acme.actualyze.ai/openai/v1");
 		// The image API is an open string, so only the model type tells this
 		// entry apart from a restorable chat model.
 		const image = {
@@ -858,7 +858,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			name: "image",
 			api: "openai-completions",
 			provider: "actualyze",
-			baseUrl: "https://customer.actualyze.ai/openai/v1",
+			baseUrl: "https://acme.actualyze.ai/openai/v1",
 			input: ["text"],
 			output: ["image"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1009,7 +1009,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const controller = createActualyzeProvider({
 			fetch: async () => jsonResponse({ data: [modelEntry("fresh-entitlement")] }),
 		});
-		vi.stubEnv("ACTUALYZE_TARGET", "customer");
+		vi.stubEnv("ACTUALYZE_TARGET", "acme");
 		const answers = ["rotated-key"];
 		await controller.provider.auth.apiKey?.login?.({
 			signal: new AbortController().signal,
@@ -1018,7 +1018,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		const [oldCachedModel] = parseCatalog(
 			{ data: [modelEntry("old-entitlement")] },
-			"https://customer.actualyze.ai/openai/v1",
+			"https://acme.actualyze.ai/openai/v1",
 		);
 		const publish = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
@@ -1026,7 +1026,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("customer", "rotated-key"),
+				credential: credential("acme", "rotated-key"),
 				allowNetwork: false,
 				stored: { models: [oldCachedModel] },
 				publish,
@@ -1246,7 +1246,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const [storedOld] = parseCatalog({ data: [modelEntry("old-model")] }, "https://old.actualyze.ai/openai/v1");
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("customer", "new-key"),
+				credential: credential("acme", "new-key"),
 				allowNetwork: false,
 				stored: { models: [storedOld] },
 				publish,
@@ -1307,7 +1307,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		);
 		const controller = createActualyzeProvider({ fetch: network });
 		// The stored generation holds the zero unknown-price sentinel for every rate.
-		const [zeroCost] = parseCatalog({ data: [modelEntry("priced")] }, "https://customer.actualyze.ai/openai/v1");
+		const [zeroCost] = parseCatalog({ data: [modelEntry("priced")] }, "https://acme.actualyze.ai/openai/v1");
 		const stored = { models: [zeroCost] };
 		const publications: ModelsPublication[] = [];
 		const publish = async (publication: ModelsPublication) => {

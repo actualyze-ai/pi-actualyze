@@ -79,7 +79,7 @@ describe("pi Models lifecycle integration", () => {
 		);
 		const first = await runtime(credentials, modelsStore, network);
 
-		await first.models.login("actualyze", "api_key", loginInteraction("customer", "first-key"));
+		await first.models.login("actualyze", "api_key", loginInteraction("acme", "first-key"));
 		expect(first.models.getModels("actualyze").map((model) => model.id)).toEqual(["catalog-a", "catalog-b"]);
 		expect((await first.models.getAvailable("actualyze")).map((model) => model.id)).toEqual(["catalog-a", "catalog-b"]);
 		await first.models.refresh({
@@ -220,7 +220,7 @@ describe("pi Models lifecycle integration", () => {
 		const stored = {
 			type: "api_key",
 			key: "stored-key",
-			env: { ACTUALYZE_TARGET: "customer" },
+			env: { ACTUALYZE_TARGET: "acme" },
 		} as const;
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("actualyze", async () => stored);
@@ -235,7 +235,7 @@ describe("pi Models lifecycle integration", () => {
 		expect(result.errors.size).toBe(0);
 		expect((await models.getAvailable("actualyze")).map((model) => model.id)).toEqual(["primed"]);
 		expect((await modelsStore.read("actualyze"))?.models).toMatchObject([
-			{ id: "primed", baseUrl: "https://customer.actualyze.ai/openai/v1" },
+			{ id: "primed", baseUrl: "https://acme.actualyze.ai/openai/v1" },
 		]);
 		expect(network).toHaveBeenCalledOnce();
 	});
@@ -253,7 +253,7 @@ describe("pi Models lifecycle integration", () => {
 				: jsonResponse({ data: [modelEntry("last-valid")] }),
 		);
 		const instance = await runtime(credentials, modelsStore, network);
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "old-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("acme", "old-key"));
 		await instance.models.refresh({
 			allowNetwork: false,
 			providers: ["actualyze"],
@@ -261,7 +261,7 @@ describe("pi Models lifecycle integration", () => {
 		await credentials.modify("actualyze", async () => ({
 			type: "api_key",
 			key: "rotated-key",
-			env: { ACTUALYZE_TARGET: "customer" },
+			env: { ACTUALYZE_TARGET: "acme" },
 		}));
 		rejectRefresh = true;
 
@@ -276,7 +276,7 @@ describe("pi Models lifecycle integration", () => {
 });
 
 describe("models.json modelOverrides for Actualyze models", () => {
-	const customerBaseUrl = "https://customer.actualyze.ai/openai/v1";
+	const acmeBaseUrl = "https://acme.actualyze.ai/openai/v1";
 	const override = { contextWindow: 1_000_000, maxTokens: 32_000 };
 	const overridden = { id: "unlisted-limits", ...override };
 	const tempDirs: string[] = [];
@@ -313,7 +313,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 		);
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
 
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("acme", "acme-key"));
 		expect(await instance.models.checkAuth("actualyze")).toEqual({
 			type: "api_key",
 			source: "stored credential",
@@ -343,7 +343,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 			return completionResponse();
 		});
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("acme", "acme-key"));
 		const [model] = instance.models.getModels("actualyze");
 		const streamSimple = vi.spyOn(instance.controller.provider, "streamSimple");
 		const stream = vi.spyOn(instance.controller.provider, "stream");
@@ -354,7 +354,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 		expect([simpleResult.stopReason, streamResult.stopReason]).toEqual(["stop", "stop"]);
 		const expectedModel = expect.objectContaining({
 			...overridden,
-			baseUrl: customerBaseUrl,
+			baseUrl: acmeBaseUrl,
 		});
 		expect(streamSimple).toHaveBeenCalledWith(expectedModel, expect.anything(), expect.anything());
 		expect(stream).toHaveBeenCalledWith(expectedModel, expect.anything(), expect.anything());
@@ -368,8 +368,8 @@ describe("models.json modelOverrides for Actualyze models", () => {
 				guarded: metadata !== null,
 			})),
 		).toEqual([
-			{ host: "customer.actualyze.ai", guarded: true },
-			{ host: "customer.actualyze.ai", guarded: true },
+			{ host: "acme.actualyze.ai", guarded: true },
+			{ host: "acme.actualyze.ai", guarded: true },
 		]);
 	});
 
@@ -392,7 +392,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 			}),
 		);
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("acme", "acme-key"));
 
 		generation = 2;
 		const refresh = await instance.models.refresh({
@@ -414,10 +414,10 @@ describe("models.json modelOverrides for Actualyze models", () => {
 
 	it("applies the override to a catalog restored at startup for an environment-only key", async () => {
 		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
-		vi.stubEnv("ACTUALYZE_TARGET", "customer");
+		vi.stubEnv("ACTUALYZE_TARGET", "acme");
 		const modelsStore = new InMemoryModelsStore();
 		await modelsStore.write("actualyze", {
-			models: parseCatalog({ data: [unlistedLimits()] }, customerBaseUrl),
+			models: parseCatalog({ data: [unlistedLimits()] }, acmeBaseUrl),
 			checkedAt: 1,
 		});
 		const bodies: Record<string, unknown>[] = [];
