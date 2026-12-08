@@ -5,7 +5,6 @@ import {
 	normalizeContext,
 	type Provider,
 	type ToolResultMessage,
-	Type,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { parseCatalog } from "../src/catalog.js";
@@ -66,7 +65,12 @@ describe("Actualyze native OpenAI contract", () => {
 				{
 					name: "lookup",
 					description: "Look up a value",
-					parameters: Type.Object({ key: Type.String() }, { additionalProperties: false }),
+					parameters: {
+						type: "object",
+						properties: { key: { type: "string" } },
+						required: ["key"],
+						additionalProperties: false,
+					},
 				},
 			],
 		};
@@ -151,7 +155,7 @@ describe("Actualyze native OpenAI contract", () => {
 			{
 				name: "lookup",
 				description: "Look up a value",
-				parameters: Type.Object({ key: Type.String() }),
+				parameters: { type: "object", properties: { key: { type: "string" } }, required: ["key"] },
 			},
 		];
 		const user = {
@@ -307,7 +311,7 @@ describe("Actualyze native OpenAI contract", () => {
 						{
 							name: "lookup",
 							description: "Look up a value",
-							parameters: Type.Object({ key: Type.String() }),
+							parameters: { type: "object", properties: { key: { type: "string" } }, required: ["key"] },
 						},
 					],
 				}),

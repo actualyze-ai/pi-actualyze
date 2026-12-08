@@ -1,4 +1,4 @@
-import { normalizeContext, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import { normalizeContext, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { parseCatalog } from "../src/catalog.js";
 import { actualyzeBaseUrl, normalizeBaseUrl, normalizeTarget, validateApiKey } from "../src/endpoint.js";
@@ -64,7 +64,7 @@ describe.skipIf(!liveInference)("Actualyze live inference", () => {
 			{
 				name: "echo",
 				description: "Echo the supplied value",
-				parameters: Type.Object({ value: Type.String() }),
+				parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
 			},
 		];
 		const user = { role: "user" as const, content: "Call echo with the exact value OK.", timestamp: Date.now() };
