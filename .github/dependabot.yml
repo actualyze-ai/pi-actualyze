@@ -1,9 +1,26 @@
 version: 2
+# Every entry sets `commit-message`, so a pull request's title follows the
+# repository's Conventional Commits rule (`build(deps): …`,
+# `build(deps-dev): …`, `ci(deps): …`) instead of a prefix Dependabot infers
+# from history. Every entry sets `labels`, which replaces the default
+# ecosystem label with `dependencies` alone.
 updates:
-  - package-ecosystem: npm
-    directory: /
+  # The package. The production and dev groups take minor and patch
+  # updates, so a major version arrives in a pull request of its own. The
+  # pi group moves the host SDK packages together, majors included, because
+  # they are released in lockstep. Security updates stay ungrouped, so each
+  # fix lands on its own even when another cannot be resolved.
+  - package-ecosystem: "npm"
+    directory: "/"
     schedule:
-      interval: weekly
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    labels:
+      - "dependencies"
     cooldown:
       default-days: 7
     ignore:
@@ -12,19 +29,57 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     groups:
-      # The pi packages move together and include major versions, because
-      # the host SDK packages are released in lockstep.
+      # A dependency goes to the first group it matches. The
+      # exclude-patterns below are kept anyway, so no group's meaning
+      # depends on the order.
       pi:
         patterns:
           - "@earendil-works/*"
-      minor-and-patch:
-        update-types: [minor, patch]
+      production:
+        dependency-type: "production"
+        update-types: ["minor", "patch"]
+        exclude-patterns:
+          - "@earendil-works/*"
+      dev:
+        dependency-type: "development"
+        update-types: ["minor", "patch"]
         exclude-patterns:
           - "@earendil-works/*"
 
-  - package-ecosystem: github-actions
-    directory: /
+  # Actions and the reusable workflows pinned from actualyze-ai/oss-workflows.
+  # Dependabot treats each pinned workflow file as its own dependency, so
+  # the oss-workflows group moves every pin to the same commit in one pull
+  # request, which a maintainer merges after reading the oss-workflows diff.
+  # Release approvers review oss-workflows before it is tagged, so its pins
+  # skip the cooldown. A group covers one update type, so security updates
+  # get their own.
+  - package-ecosystem: "github-actions"
+    directory: "/"
     schedule:
-      interval: weekly
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    labels:
+      - "dependencies"
     cooldown:
       default-days: 7
+      exclude:
+        - "actualyze-ai/oss-workflows*"
+    groups:
+      oss-workflows:
+        applies-to: version-updates
+        patterns:
+          - "actualyze-ai/oss-workflows*"
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "actualyze-ai/oss-workflows*"
+      github-actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
