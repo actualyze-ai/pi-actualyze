@@ -351,6 +351,94 @@ describe("pi package integration", () => {
 			}
 		}, 60_000);
 
+		// pi resolves --model before any network refresh, so with nothing cached
+		// this run works only if the extension's load-time fetch used the
+		// --api-key key and the --actualyze-url server.
+		describe("with --provider actualyze and --api-key", () => {
+			function apiKeyRun(origin: string): string[] {
+				return [
+					"--no-session",
+					"--actualyze-url",
+					origin,
+					"--provider",
+					"actualyze",
+					"--model",
+					"mock-model",
+					"--api-key",
+					"cli-key",
+					"-p",
+					"hi",
+				];
+			}
+
+			it("answers a first run with nothing cached", async () => {
+				const endpoint = await startEndpoint();
+				const agentDir = mkdtempSync(resolve(tmpdir(), "pi-actualyze-integration-"));
+				try {
+					const result = await runPiAsync(apiKeyRun(endpoint.origin), agentDir, direct);
+					expect(result.status, result.stderr).toBe(0);
+					expect(result.stdout).toContain("FIRST-RUN-OK");
+					expect(endpoint.requests).toEqual([
+						"GET /openai/v1/models Bearer cli-key",
+						"POST /openai/v1/chat/completions Bearer cli-key",
+					]);
+				} finally {
+					rmSync(agentDir, { recursive: true, force: true });
+					await endpoint.close();
+				}
+			}, 60_000);
+
+			// With no stored or environment key, only the command-line key's
+			// server can restore this cache in pi's startup refresh.
+			it("answers from the key's server's cache without fetching the catalog", async () => {
+				const endpoint = await startEndpoint();
+				const agentDir = mkdtempSync(resolve(tmpdir(), "pi-actualyze-integration-"));
+				try {
+					const cached = parseCatalog({ data: [modelEntry("mock-model")] }, `${endpoint.origin}/openai/v1`);
+					writeFileSync(resolve(agentDir, "models-store.json"), JSON.stringify({ actualyze: { models: cached } }));
+					const result = await runPiAsync(apiKeyRun(endpoint.origin), agentDir, direct);
+					expect(result.status, result.stderr).toBe(0);
+					expect(result.stdout).toContain("FIRST-RUN-OK");
+					expect(endpoint.requests).toEqual(["POST /openai/v1/chat/completions Bearer cli-key"]);
+				} finally {
+					rmSync(agentDir, { recursive: true, force: true });
+					await endpoint.close();
+				}
+			}, 60_000);
+
+			// pi's startup refresh still sees the stored login, so the run works
+			// only if that refresh keeps the catalog primed for the key's server.
+			it("answers with the key's server when pi stores a login for another server", async () => {
+				const endpoint = await startEndpoint();
+				const other = await startEndpoint();
+				const agentDir = mkdtempSync(resolve(tmpdir(), "pi-actualyze-integration-"));
+				try {
+					writeFileSync(
+						resolve(agentDir, "auth.json"),
+						JSON.stringify({
+							actualyze: {
+								type: "api_key",
+								key: "stored-key",
+								env: { ACTUALYZE_OPENAI_BASE_URL: `${other.origin}/openai/v1` },
+							},
+						}),
+						{ mode: 0o600 },
+					);
+					const result = await runPiAsync(apiKeyRun(endpoint.origin), agentDir, direct);
+					expect(result.status, result.stderr).toBe(0);
+					expect(result.stdout).toContain("FIRST-RUN-OK");
+					expect(endpoint.requests).toEqual([
+						"GET /openai/v1/models Bearer cli-key",
+						"POST /openai/v1/chat/completions Bearer cli-key",
+					]);
+					expect(other.requests).toEqual([]);
+				} finally {
+					rmSync(agentDir, { recursive: true, force: true });
+					await Promise.all([endpoint.close(), other.close()]);
+				}
+			}, 60_000);
+		});
+
 		// pi's global dispatcher sends plain HTTP to HTTP_PROXY unless NO_PROXY
 		// lists the host, so the proxy would receive the key in clear text if
 		// the extension's loopback requests went through it.
