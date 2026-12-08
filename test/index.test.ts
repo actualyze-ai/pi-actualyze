@@ -11,6 +11,7 @@ import { jsonResponse, modelEntry } from "./fixtures.js";
 
 const loopback = "http://127.0.0.1:8080/openai/v1";
 const otherLoopback = "http://127.0.0.1:9090/openai/v1";
+const otherServer = "https://actualyze.example.com";
 const namedModel = ["--provider", "actualyze", "--model", "model-a", "-p", "hi"];
 
 /** `URL authorization` for every request the extension sent. */
@@ -70,30 +71,42 @@ describe("pi-actualyze extension entry", () => {
 		});
 	});
 
-	describe("--actualyze-target flag", () => {
-		async function load(): Promise<{
+	describe("--actualyze-url and --actualyze-target flags", () => {
+		const originalArgv = process.argv;
+		const otherBaseUrl = `${otherServer}/openai/v1`;
+
+		afterEach(() => {
+			process.argv = originalArgv;
+		});
+
+		/** Loads the extension with `argv` as pi's command line; flags read nothing until set. */
+		async function load(argv: string[] = []): Promise<{
 			registerFlag: ReturnType<typeof vi.fn>;
 			provider: Provider;
-			setFlag: (value: boolean | string | undefined) => void;
+			setFlag: (name: string, value: boolean | string | undefined) => void;
 		}> {
-			let flagValue: boolean | string | undefined;
+			process.argv = [originalArgv[0] ?? "node", "pi", ...argv];
+			const flags = new Map<string, boolean | string | undefined>();
 			const registerProvider = vi.fn();
 			const registerFlag = vi.fn();
 			await actualyzeExtension({
 				registerProvider,
 				registerFlag,
-				getFlag: (name: string) => (name === "actualyze-target" ? flagValue : undefined),
+				getFlag: (name: string) => flags.get(name),
 			} as unknown as ExtensionAPI);
 			return {
 				registerFlag,
 				provider: registerProvider.mock.calls[0]?.[0] as Provider,
-				setFlag: (value) => {
-					flagValue = value;
+				setFlag: (name, value) => {
+					flags.set(name, value);
 				},
 			};
 		}
 
-		async function resolvedTarget(provider: Provider, env: Record<string, string> = {}): Promise<string | undefined> {
+		async function resolvedEnv(
+			provider: Provider,
+			env: Record<string, string> = {},
+		): Promise<Record<string, string> | undefined> {
 			const values: Record<string, string> = { ACTUALYZE_API_KEY: "ambient-key", ...env };
 			const result = await provider.auth.apiKey?.resolve({
 				ctx: {
@@ -102,18 +115,51 @@ describe("pi-actualyze extension entry", () => {
 				},
 				signal: new AbortController().signal,
 			});
-			return result?.env?.ACTUALYZE_TARGET;
+			return result?.env;
 		}
 
-		it("registers a string-valued flag", async () => {
+		it.each(["actualyze-url", "actualyze-target"])("registers a string-valued --%s flag", async (name) => {
 			const { registerFlag } = await load();
-			expect(registerFlag).toHaveBeenCalledWith("actualyze-target", expect.objectContaining({ type: "string" }));
+			expect(registerFlag).toHaveBeenCalledWith(name, expect.objectContaining({ type: "string" }));
 		});
 
-		it("applies a flag value that pi sets after the extension loads", async () => {
+		it("applies a --actualyze-url value that pi sets after the extension loads", async () => {
 			const { provider, setFlag } = await load();
-			setFlag("staging");
-			await expect(resolvedTarget(provider)).resolves.toBe("staging");
+			setFlag("actualyze-url", otherServer);
+			await expect(resolvedEnv(provider)).resolves.toEqual({ ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl });
+		});
+
+		it("applies a --actualyze-target value that pi sets after the extension loads", async () => {
+			const { provider, setFlag } = await load();
+			setFlag("actualyze-target", "App");
+			// The flag replaces an ACTUALYZE_TARGET that alone would make the provider unavailable.
+			await expect(resolvedEnv(provider, { ACTUALYZE_TARGET: "not a label" })).resolves.toEqual({
+				ACTUALYZE_TARGET: "app",
+			});
+		});
+
+		it.each<{ flag: string; argv: string[]; env: Record<string, string>; expected: Record<string, string> }>([
+			{
+				flag: "actualyze-url",
+				argv: ["--actualyze-url", otherServer],
+				env: {},
+				expected: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+			},
+			{
+				flag: "actualyze-target",
+				argv: ["--actualyze-target", "app"],
+				env: { ACTUALYZE_TARGET: "not a label" },
+				expected: { ACTUALYZE_TARGET: "app" },
+			},
+		])("reads --$flag from the command line before pi applies flag values", async ({ argv, env, expected }) => {
+			const { provider } = await load(argv);
+			await expect(resolvedEnv(provider, env)).resolves.toEqual(expected);
+		});
+
+		it("prefers the --actualyze-url value pi applied over the command line", async () => {
+			const { provider, setFlag } = await load(["--actualyze-url", "http://127.0.0.1:8080"]);
+			setFlag("actualyze-url", otherServer);
+			await expect(resolvedEnv(provider)).resolves.toEqual({ ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl });
 		});
 
 		it("keeps check() from throwing when getFlag throws on a stale runtime", async () => {
@@ -138,13 +184,54 @@ describe("pi-actualyze extension entry", () => {
 			).resolves.toEqual({ type: "api_key", source: "ACTUALYZE_API_KEY" });
 		});
 
-		it("ignores a non-string flag value", async () => {
-			// A non-string value falls through to the argv fallback, which finds
-			// no --actualyze-target in the vitest worker's argv, and then to
-			// ACTUALYZE_TARGET.
-			const { provider, setFlag } = await load();
-			setFlag(true);
-			await expect(resolvedTarget(provider, { ACTUALYZE_TARGET: "team" })).resolves.toBe("team");
+		describe("when a flag is given without a value", () => {
+			// pi's parser and getFlag() hold `true` for such a flag. The
+			// environment here names a usable server, so only the flag keeps the
+			// provider from resolving it or production.
+			const env = { ACTUALYZE_URL: otherServer };
+			const cases = [
+				{ source: "getFlag()", flag: "actualyze-url", argv: [] as string[], set: true },
+				{ source: "getFlag()", flag: "actualyze-target", argv: [] as string[], set: true },
+				{
+					source: "the command line",
+					flag: "actualyze-url",
+					argv: ["--model", "actualyze/x", "--actualyze-url"],
+					set: false,
+				},
+				{
+					source: "the command line",
+					flag: "actualyze-target",
+					argv: ["--actualyze-target", "--no-session"],
+					set: false,
+				},
+			];
+
+			it.each(cases)("reports the provider unavailable for --$flag from $source", async ({ flag, argv, set }) => {
+				const { provider, setFlag } = await load(argv);
+				if (set) setFlag(flag, true);
+				await expect(resolvedEnv(provider, env)).resolves.toBeUndefined();
+				const values: Record<string, string> = { ACTUALYZE_API_KEY: "ambient-key", ...env };
+				await expect(
+					provider.auth.apiKey?.check?.({
+						ctx: { env: async (name) => values[name], fileExists: async () => false },
+						signal: new AbortController().signal,
+					}),
+				).resolves.toBeUndefined();
+			});
+
+			it.each(cases)(
+				"still resolves a saved login's own endpoint for --$flag from $source",
+				async ({ flag, argv, set }) => {
+					const { provider, setFlag } = await load(argv);
+					if (set) setFlag(flag, true);
+					const result = await provider.auth.apiKey?.resolve({
+						ctx: { env: async () => undefined, fileExists: async () => false },
+						credential: { type: "api_key", key: "stored-key", env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl } },
+						signal: new AbortController().signal,
+					});
+					expect(result).toMatchObject({ auth: { apiKey: "stored-key", baseUrl: otherBaseUrl } });
+				},
+			);
 		});
 	});
 
@@ -205,6 +292,44 @@ describe("pi-actualyze extension entry", () => {
 				expect(registerProvider).toHaveBeenCalledOnce();
 				expect(models()).toMatchObject([{ id: "model-a", baseUrl: loopback }]);
 				expect(String(network.mock.calls[0]?.[0])).toBe(`${loopback}/models`);
+			});
+
+			it("fetches from production with an ACTUALYZE_API_KEY when nothing names a server", async () => {
+				vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
+				const network = vi.fn<typeof fetch>(async () => jsonResponse({ data: [modelEntry("model-a")] }));
+				const { models } = await loadWith(namedModel, network);
+				expect(sent(network)).toEqual(["https://app.actualyze.ai/openai/v1/models Bearer run-key"]);
+				expect(models()).toMatchObject([{ id: "model-a", baseUrl: "https://app.actualyze.ai/openai/v1" }]);
+			});
+
+			// pi has not applied flag values when the extension loads, so the
+			// server comes from the command line.
+			it("fetches from the server --actualyze-url names over ACTUALYZE_URL", async () => {
+				vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
+				vi.stubEnv("ACTUALYZE_URL", otherServer);
+				const network = vi.fn<typeof fetch>(async () => jsonResponse({ data: [modelEntry("model-a")] }));
+				const { models } = await loadWith([...namedModel, "--actualyze-url", "http://127.0.0.1:9090"], network);
+				expect(sent(network)).toEqual([`${otherLoopback}/models Bearer run-key`]);
+				expect(models()).toMatchObject([{ id: "model-a", baseUrl: otherLoopback }]);
+			});
+
+			it.each([
+				{ case: "ACTUALYZE_TARGET is -", env: { ACTUALYZE_TARGET: "-" }, args: [] },
+				{ case: "--actualyze-url is invalid", env: {}, args: ["--actualyze-url", "http://actualyze.example.com"] },
+				{ case: "--actualyze-url ends the command line without a value", env: {}, args: ["--actualyze-url"] },
+				{
+					case: "--actualyze-target is followed by another option",
+					env: {},
+					args: ["--actualyze-target", "--no-session"],
+				},
+			])("sends nothing at load when $case", async ({ env, args }) => {
+				vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
+				for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+				const network = vi.fn<typeof fetch>(async () => jsonResponse({ data: [modelEntry("model-a")] }));
+				const { registerProvider, models } = await loadWith([...namedModel, ...args], network);
+				expect(network).not.toHaveBeenCalled();
+				expect(registerProvider).toHaveBeenCalledOnce();
+				expect(models()).toEqual([]);
 			});
 
 			it.each([
@@ -292,8 +417,18 @@ describe("pi-actualyze extension entry", () => {
 					env: { ACTUALYZE_API_KEY: "env-key", ACTUALYZE_OPENAI_BASE_URL: otherLoopback },
 				},
 				{
-					case: "--actualyze-target names another target",
-					args: ["--actualyze-target", "team"],
+					case: "--actualyze-url names another server",
+					args: ["--actualyze-url", otherServer],
+					env: { ACTUALYZE_API_KEY: "env-key" },
+				},
+				{
+					case: "the environment names only another key",
+					args: [],
+					env: { ACTUALYZE_API_KEY: "env-key" },
+				},
+				{
+					case: "the run names a model and --actualyze-url has no value",
+					args: [...namedModel, "--actualyze-url"],
 					env: { ACTUALYZE_API_KEY: "env-key" },
 				},
 			])("sends only the stored key, to the stored endpoint, when $case", async ({ args, env }) => {
@@ -311,7 +446,19 @@ describe("pi-actualyze extension entry", () => {
 					case: "ACTUALYZE_TARGET names a target",
 					stored: null,
 					args: [],
-					env: { ACTUALYZE_API_KEY: "env-key", ACTUALYZE_TARGET: "team" },
+					env: { ACTUALYZE_API_KEY: "env-key", ACTUALYZE_TARGET: "app" },
+				},
+				{
+					case: "nothing names a server, so production is the default",
+					stored: null,
+					args: [],
+					env: { ACTUALYZE_API_KEY: "env-key" },
+				},
+				{
+					case: "ACTUALYZE_URL names a server",
+					stored: { ACTUALYZE_TARGET: "-" },
+					args: [],
+					env: { ACTUALYZE_API_KEY: "env-key", ACTUALYZE_URL: otherServer },
 				},
 				{
 					case: "ACTUALYZE_OPENAI_BASE_URL names an endpoint",
@@ -322,7 +469,13 @@ describe("pi-actualyze extension entry", () => {
 				{
 					case: "--actualyze-target names a target",
 					stored: null,
-					args: ["--actualyze-target", "team"],
+					args: ["--actualyze-target", "app"],
+					env: { ACTUALYZE_API_KEY: "env-key" },
+				},
+				{
+					case: "--actualyze-url names a server",
+					stored: null,
+					args: ["--actualyze-url", otherServer],
 					env: { ACTUALYZE_API_KEY: "env-key" },
 				},
 			])(
@@ -360,6 +513,15 @@ describe("pi-actualyze extension entry", () => {
 				},
 			);
 
+			it("sends nothing for a named model when the stored entry names only the - target and the environment only a key", async () => {
+				vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+				storeCredential(storedKey({ ACTUALYZE_TARGET: "-" }));
+				const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+				const { registerProvider } = await loadWith(namedModel, network);
+				expect(network).not.toHaveBeenCalled();
+				expect(registerProvider).toHaveBeenCalledOnce();
+			});
+
 			// The stored key is usable, so these show that it never fills in the
 			// key an environment-named endpoint lacks.
 			it.each([
@@ -369,10 +531,11 @@ describe("pi-actualyze extension entry", () => {
 					env: { ACTUALYZE_OPENAI_BASE_URL: otherLoopback },
 				},
 				{
-					case: "--actualyze-target names a target but no key does",
-					args: [...namedModel, "--actualyze-target", "team"],
+					case: "--actualyze-url names a server but no key does",
+					args: [...namedModel, "--actualyze-url", otherServer],
 					env: {},
 				},
+				{ case: "nothing names a key", args: namedModel, env: {} },
 			])("sends nothing for a named model when the stored entry names no endpoint and $case", async ({ args, env }) => {
 				for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
 				storeCredential(storedKey(null));
@@ -436,6 +599,164 @@ describe("pi-actualyze extension entry", () => {
 					const { models } = await loadWith(namedModel, network);
 					expect(sent(network)).toEqual([`${otherLoopback}/models Bearer env-key`]);
 					expect(models()).toMatchObject([{ id: "model-a", baseUrl: otherLoopback }]);
+				},
+			);
+
+			// Server settings in the stored entry, readable or not, keep the
+			// environment's key from production even when the entry's key cannot
+			// be used here.
+			describe("when the stored entry holds server settings", () => {
+				const withServerSettings: Array<{ case: string; entry: Record<string, unknown> }> = [
+					{
+						case: "an environment-reference key and the - target",
+						entry: { type: "api_key", key: "$STORED_KEY", env: { ACTUALYZE_TARGET: "-" } },
+					},
+					{
+						case: "a command key and the - target",
+						entry: { type: "api_key", key: "!stored-key-helper", env: { ACTUALYZE_TARGET: "-" } },
+					},
+					{
+						case: "an environment-reference key and an invalid base URL",
+						entry: {
+							type: "api_key",
+							key: "$STORED_KEY",
+							env: { ACTUALYZE_OPENAI_BASE_URL: "http://example.com/openai/v1" },
+						},
+					},
+					{
+						case: "a command key and a valid server",
+						entry: { type: "api_key", key: "!stored-key-helper", env: { ACTUALYZE_URL: "http://127.0.0.1:8080" } },
+					},
+					{
+						case: "an API key entry without a key and a valid base URL",
+						entry: { type: "api_key", env: { ACTUALYZE_OPENAI_BASE_URL: loopback } },
+					},
+					{
+						case: "a usable key and contradictory settings",
+						entry: {
+							type: "api_key",
+							key: "stored-key",
+							env: { ACTUALYZE_TARGET: "app", ACTUALYZE_OPENAI_BASE_URL: loopback },
+						},
+					},
+					{
+						case: "a usable key and a non-string setting",
+						entry: { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: 5 } },
+					},
+					{
+						case: "a usable key and an env that is a string",
+						entry: { type: "api_key", key: "stored-key", env: "app" },
+					},
+					{
+						case: "a usable key and an env that is an array",
+						entry: { type: "api_key", key: "stored-key", env: ["ACTUALYZE_TARGET"] },
+					},
+				];
+
+				it.each(withServerSettings)(
+					"sends nothing for a named model with only ACTUALYZE_API_KEY and $case",
+					async ({ entry }) => {
+						vi.stubEnv("STORED_KEY", "stored-key");
+						vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+						storeCredential(entry);
+						const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+						const { registerProvider, models } = await loadWith(namedModel, network);
+						expect(network).not.toHaveBeenCalled();
+						expect(registerProvider).toHaveBeenCalledOnce();
+						expect(models()).toEqual([]);
+					},
+				);
+
+				it.each(withServerSettings)(
+					"fetches with the environment's key from ACTUALYZE_URL for a named model and $case",
+					async ({ entry }) => {
+						vi.stubEnv("STORED_KEY", "stored-key");
+						vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+						vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:9090");
+						storeCredential(entry);
+						const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+						await loadWith(namedModel, network);
+						expect(sent(network)).toEqual([`${otherLoopback}/models Bearer env-key`]);
+					},
+				);
+			});
+
+			// Apart from the non-string value, each entry would send its stored key
+			// or let the environment's key default to production.
+			describe("when the stored env holds a value that is not a string", () => {
+				const entries = [
+					{
+						case: "on a server setting",
+						entry: { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "app", ACTUALYZE_URL: 5 } },
+					},
+					{
+						case: "on an unrelated name",
+						entry: { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "app", OTHER: 5 } },
+					},
+					{
+						case: "that is null on an unrelated name",
+						entry: { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "app", OTHER: null } },
+					},
+					// Without a server setting, only the unreadable value keeps the
+					// environment's key from production.
+					{
+						case: "on an unrelated name and nothing else",
+						entry: { type: "api_key", key: "stored-key", env: { OTHER: 5 } },
+					},
+					{
+						case: "on an unrelated name beside an environment-reference key",
+						entry: { type: "api_key", key: "$STORED_KEY", env: { OTHER: 5 } },
+					},
+				];
+
+				it.each(entries)("sends nothing on a plain start or for a named model $case", async ({ entry }) => {
+					vi.stubEnv("STORED_KEY", "stored-key");
+					storeCredential(entry);
+					const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+					await loadWith(["--no-session", "-p", "hi"], network);
+					await loadWith(namedModel, network);
+					expect(network).not.toHaveBeenCalled();
+				});
+
+				it.each(entries)(
+					"sends the environment's key for a named model to no default but to ACTUALYZE_URL $case",
+					async ({ entry }) => {
+						vi.stubEnv("STORED_KEY", "stored-key");
+						vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+						storeCredential(entry);
+						const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+						await loadWith(namedModel, network);
+						expect(network).not.toHaveBeenCalled();
+						vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:9090");
+						await loadWith(namedModel, network);
+						expect(sent(network)).toEqual([`${otherLoopback}/models Bearer env-key`]);
+					},
+				);
+			});
+
+			it.each<{ case: string; entry: Record<string, unknown> }>([
+				{ case: "an environment-reference key and no env", entry: { type: "api_key", key: "$STORED_KEY" } },
+				{
+					case: "a command key and only unrelated variables",
+					entry: { type: "api_key", key: "!stored-key-helper", env: { OTHER_SETTING: "x" } },
+				},
+				{
+					case: "an environment-reference key and empty server settings",
+					entry: { type: "api_key", key: "$STORED_KEY", env: { ACTUALYZE_TARGET: "", ACTUALYZE_URL: "" } },
+				},
+				{
+					case: "an OAuth entry",
+					entry: { type: "oauth", access: "access-token", refresh: "refresh-token", expires: Date.now() + 3_600_000 },
+				},
+			])(
+				"fetches with the environment's key from production for a named model when the stored entry has $case",
+				async ({ entry }) => {
+					vi.stubEnv("STORED_KEY", "stored-key");
+					vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+					storeCredential(entry);
+					const network = vi.fn<typeof fetch>(async () => jsonResponse(catalog));
+					await loadWith(namedModel, network);
+					expect(sent(network)).toEqual(["https://app.actualyze.ai/openai/v1/models Bearer env-key"]);
 				},
 			);
 

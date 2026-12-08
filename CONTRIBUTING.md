@@ -62,13 +62,13 @@ Six small modules under `src/`:
 
 | Module         | Responsibility                                                                   |
 | -------------- | -------------------------------------------------------------------------------- |
-| `constants.ts` | Provider ID, env var and flag names, login's default target, limits              |
-| `endpoint.ts`  | Target-label and base URL validation, canonical base URL construction            |
+| `constants.ts` | Provider ID, env var and flag names, the default target, limits                  |
+| `endpoint.ts`  | Server address, target-label and base URL validation, canonical base URLs        |
 | `transport.ts` | Guarded fetch, retries, deadlines, bounded reads, redaction                      |
 | `catalog.ts`   | Fail-closed `/models` parsing and model conversion                               |
 | `client.ts`    | Thin composition: guarded fetch + `getJson` + `parseCatalog`                     |
 | `provider.ts`  | Endpoint resolution, auth hooks, refresh lifecycle, catalog state, stream guards |
-| `index.ts`     | Extension entry: `--actualyze-target`, catalog fetch at load, registration       |
+| `index.ts`     | Extension entry: the server flags, catalog fetch at load, registration           |
 
 Data flow for a catalog refresh:
 
@@ -84,23 +84,31 @@ flowchart LR
 
 Key behaviors, each backed by tests:
 
-- **No default endpoint for a key from the environment** (`provider.ts`):
-  when no stored credential pins an endpoint, it comes from the
-  `--actualyze-target` flag (which replaces `ACTUALYZE_TARGET`) together
-  with `ACTUALYZE_OPENAI_BASE_URL`. When both a target and the base URL are
-  set they must name the same endpoint, and `-` names no target. With no
-  endpoint, a disagreement, or an invalid value, there is no configuration
-  and nothing is sent. The catalog fetch while pi loads takes a stored
-  credential's key only together with the endpoint that credential names.
-- **Production only for login** (`provider.ts`): login prompts only for the
-  API key, names the host in the prompt, and falls back to `app` when
-  nothing selects an endpoint. A `-` target without a base URL fails login
-  instead. Login never asks for an endpoint.
-- **Endpoint validation** (`endpoint.ts`): a target is exactly one ASCII
-  DNS label and maps to `https://<target>.actualyze.ai/openai/v1`. A base
-  URL is absolute, has no credentials, query, or fragment, and uses HTTPS,
-  or plain HTTP to `localhost`, `127.0.0.1`, or `[::1]`. Test-only
-  endpoints are injected through options, never through relaxed validation.
+- **Production unless something names a server** (`provider.ts`): when no
+  stored credential pins an endpoint, it comes from the `--actualyze-url`
+  flag (which replaces `ACTUALYZE_URL`), the `--actualyze-target` flag
+  (which replaces `ACTUALYZE_TARGET`) and `ACTUALYZE_OPENAI_BASE_URL`. Every
+  value that is set must name the same endpoint. With none set the endpoint
+  is production (`app`), for login and for a key from the environment alike.
+  A `-` target names nothing and keeps that default from applying, whether
+  it is ambient or saved. A disagreement or an invalid value leaves no
+  configuration rather than production, so nothing is sent. The catalog
+  fetch while pi loads takes a stored credential's key only together with
+  the endpoint that credential names.
+- **Login** (`provider.ts`): login prompts only for the API key and names
+  the host in the prompt. It resolves the endpoint the same way before the
+  prompt, and a `-` target with nothing else fails login. Login never asks
+  for an endpoint. It saves `ACTUALYZE_TARGET` for a label or the default
+  and `ACTUALYZE_OPENAI_BASE_URL` for a server address or base URL.
+  pi-actualyze 3.x reads both.
+- **Endpoint validation** (`endpoint.ts`): a server address is read as
+  Actualyze Desktop reads one. It is `https://host[:port]` or a bare host
+  read as `https://`, with nothing after the host and port, and it maps to
+  `<origin>/openai/v1`. A target is exactly one ASCII DNS label and maps to
+  `https://<target>.actualyze.ai/openai/v1`. A base URL is absolute, has no
+  credentials, query, or fragment. All three use HTTPS, or plain HTTP to
+  `localhost`, `127.0.0.1`, or `[::1]`. Test-only endpoints are injected
+  through options, never through relaxed validation.
 - **Guarded transport** (`transport.ts`): every request, including
   inference, goes through a fetch wrapper that requires HTTPS (or plain
   HTTP when the configured base is loopback), the exact configured origin,
@@ -129,8 +137,8 @@ Key behaviors, each backed by tests:
   only when every model's `baseUrl` matches the currently resolved endpoint.
   Mismatches are discarded, not displayed.
 - **Stream guards** (`provider.ts`): before dispatch, a request is refused
-  when the catalog attributes the model ID to another target, when the
-  model object's base URL does not match the active target, or when the ID
+  when the catalog attributes the model ID to another endpoint, when the
+  model object's base URL does not match the active endpoint, or when the ID
   is absent from a non-empty discovered catalog.
 - **Request attribution** (`provider.ts`): inference requests carry an
   `X-Actualyze-Request-Metadata` header naming pi as the agent and the pi
@@ -147,25 +155,25 @@ _stored_ credential, which is `undefined` for users configured purely via
 environment variables. Phase 2 resolves auth (calling the provider's
 `resolve()`) and allows network. `refreshConfiguration` therefore resolves
 field by field: stored credential first, then the ambient sources (the
-`--actualyze-target` flag and `process.env`, with no default endpoint), then
-the last resolved configuration. Without the env fallback, ambient-only users
-would never restore a cached catalog offline.
+server flags and `process.env`, else production), then the last resolved
+configuration. Without the env fallback, ambient-only users would never
+restore a cached catalog offline.
 
-**Read the target flag lazily.** pi parses extension flags after the
-extension factory returns, so `index.ts` passes a getter, not a value, and
-the provider calls it on every login, check, resolve, and refresh. pi also
+**Read the server flags lazily.** pi parses extension flags after the
+extension factory returns, so `index.ts` passes getters rather than values.
+The provider calls them on every login, check, resolve and refresh. pi also
 runs its startup cache-only refresh before it applies flag values, so while
-`getFlag()` is still undefined the getter falls back to pi's own `parseArgs`
+`getFlag()` is still undefined the getters fall back to pi's own `parseArgs`
 over `process.argv`. Without that fallback, a key-only environment started
-with `--actualyze-target` would resolve no endpoint at startup and restore
-none of the selected target's cached catalog. The getter also catches
-`getFlag()` throwing on a stale extension runtime (after `/reload`), because
-the old provider can stay registered and its `check()` must not throw.
+with `--actualyze-url` would resolve production at startup and restore none
+of the selected server's cached catalog. The getters also catch `getFlag()`
+throwing on a stale extension runtime (after `/reload`), because the old
+provider can stay registered and its `check()` must not throw.
 
 The fallback reads the CLI's argv, so it does not see flag values that an
 SDK host passes through `extensionFlagValues`; those still arrive after the
-startup refresh. SDK hosts should select a target with `ACTUALYZE_TARGET` or
-the `target` option of `createActualyzeProvider` instead.
+startup refresh. SDK hosts should select a server with `ACTUALYZE_URL` or
+the `url` option of `createActualyzeProvider` instead.
 
 **`check()` must never throw.** pi runs every provider's availability check
 in one `Promise.all`; a single throwing `check()` blanks the model picker
@@ -192,13 +200,16 @@ holds an Actualyze API key, `index.ts` awaits `primeCatalog()`, a fetch
 staged like a login catalog.
 
 With a stored credential that names a key and an endpoint, `primeCatalog()`
-takes both from it alone, so the key never reaches an endpoint that only the
-flag or the environment names. Every later refresh lets stored fields win
-over the environment, so this is the configuration pi's startup refresh
-resolves too. Without a stored credential, the environment alone names the
-configuration. A credential that lacks an endpoint of its own counts as none
-for a run that names a model, which keeps the environment's own key and
-endpoint. On any other start such a credential sends nothing.
+takes both from it alone, so the key never reaches an endpoint that only a
+flag, the environment, or the default names. Every later refresh lets stored
+fields win over the environment, so this is the configuration pi's startup
+refresh resolves too. Without a stored credential, the environment alone
+names the configuration, with production as its default. A credential that
+lacks an endpoint of its own counts as none for a run that names a model,
+which keeps the environment's own key and endpoint. When the stored entry
+holds any server setting or any value that is not text, even beside a `!` or
+`$` key, that fetch gets no default. On any other start such a credential sends
+nothing.
 `index.ts` reads the credential with pi's exported `readStoredCredential()`,
 which leaves the key as written. When pi reads a key itself, it runs one
 that starts with `!` as a shell command and expands `$NAME` in others. The

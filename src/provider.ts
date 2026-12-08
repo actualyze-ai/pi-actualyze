@@ -21,6 +21,7 @@ import {
 	ACTUALYZE_PROVIDER_NAME,
 	ACTUALYZE_REQUEST_METADATA_HEADER,
 	ACTUALYZE_TARGET_ENV,
+	ACTUALYZE_URL_ENV,
 } from "./constants.js";
 import {
 	ActualyzeConfigurationError,
@@ -28,6 +29,7 @@ import {
 	endpointLabel,
 	normalizeBaseUrl,
 	normalizeTarget,
+	serverBaseUrl,
 	validateApiKey,
 } from "./endpoint.js";
 import { createGuardedFetch } from "./transport.js";
@@ -36,7 +38,7 @@ import { createGuardedFetch } from "./transport.js";
  * Where a key may be sent: the base URL, and the provider env that names it.
  * pi stores the env with a login credential and hands the resolved env back
  * to `stream()`, so it holds exactly one of `ACTUALYZE_TARGET` and
- * `ACTUALYZE_OPENAI_BASE_URL`.
+ * `ACTUALYZE_OPENAI_BASE_URL`, the names pi-actualyze 3.x reads too.
  */
 interface Endpoint {
 	baseUrl: string;
@@ -48,10 +50,25 @@ interface ResolvedConfiguration extends Endpoint {
 	source: string;
 }
 
-/** The environment values that apply where no stored credential field does. */
-interface AmbientValues {
+/** The values that can name a server: a target label, a server address, and a full base URL. */
+interface ServerNames {
 	target: string | undefined;
+	url: string | undefined;
 	baseUrl: string | undefined;
+}
+
+/**
+ * The selection made outside the environment, such as the CLI flags. `true`
+ * stands for a flag given without a value, which names no server and must
+ * not leave the choice to the default.
+ */
+interface Selection {
+	target: string | boolean | undefined;
+	url: string | boolean | undefined;
+}
+
+/** The environment values that apply where no stored credential field does. */
+interface AmbientValues extends ServerNames {
 	apiKey: string | undefined;
 }
 
@@ -62,12 +79,19 @@ interface PendingCatalog {
 
 export interface ActualyzeProviderOptions extends ActualyzeClientOptions {
 	/**
-	 * Explicit target selection, such as the `--actualyze-target` CLI flag.
-	 * Read lazily on every resolution because pi parses extension flags after
-	 * the extension factory runs. Takes precedence over `ACTUALYZE_TARGET`;
-	 * a stored credential's endpoint still wins over both.
+	 * Explicit server selection, such as the `--actualyze-url` CLI flag: an
+	 * `https://host[:port]` address or a bare host. Read lazily on every
+	 * resolution because pi parses extension flags after the extension
+	 * factory runs. Takes precedence over `ACTUALYZE_URL`; a stored
+	 * credential's endpoint still wins over both. `true`, which pi's flags
+	 * hold for a flag given without a value, makes the provider unavailable.
 	 */
-	target?: () => string | undefined;
+	url?: () => string | boolean | undefined;
+	/**
+	 * Explicit target label, such as the `--actualyze-target` CLI flag, read
+	 * the same way. Takes precedence over `ACTUALYZE_TARGET`.
+	 */
+	target?: () => string | boolean | undefined;
 }
 
 export interface PrimeCatalogOptions {
@@ -80,6 +104,13 @@ export interface PrimeCatalogOptions {
 	 * it. Its key goes only to the endpoint it names itself.
 	 */
 	credential?: ApiKeyCredential;
+	/**
+	 * Whether pi's stored entry for this provider holds server settings,
+	 * readable or not, even when its key cannot be used here and `credential`
+	 * is absent. The environment's key then never falls back to production.
+	 * Without it, `credential`'s own env decides.
+	 */
+	storedNamesServer?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -109,53 +140,100 @@ function targetEndpoint(target: string): Endpoint {
 	return { baseUrl: actualyzeBaseUrl(label), env: { [ACTUALYZE_TARGET_ENV]: label } };
 }
 
+function baseUrlEndpoint(baseUrl: string): Endpoint {
+	return { baseUrl, env: { [ACTUALYZE_OPENAI_BASE_URL_ENV]: baseUrl } };
+}
+
 /**
- * The endpoint a target and a base URL name. A target label names
- * `https://<label>.actualyze.ai/openai/v1`; `-` and empty values name
- * nothing. When both name an endpoint they must be the same one: a launcher
- * sets the base URL of the environment its key belongs to, and a target
- * naming another endpoint would send that key elsewhere. Throws
+ * The endpoint the given names agree on. A target label names
+ * `https://<label>.actualyze.ai/openai/v1`, a server address names its
+ * `/openai/v1`, and a base URL names itself; `-` and empty values name
+ * nothing. Every value that names an endpoint must name the same one: a
+ * launcher sets the server its key belongs to, and another value naming a
+ * different server would send that key there. Throws
  * ActualyzeConfigurationError for an invalid value or a disagreement.
  */
-function endpointFrom(target: string | undefined, baseUrl: string | undefined): Endpoint | undefined {
-	const labelled = target && target !== ACTUALYZE_NO_TARGET ? targetEndpoint(target) : undefined;
-	if (!baseUrl) return labelled;
-	const explicit = normalizeBaseUrl(baseUrl);
-	if (labelled && labelled.baseUrl !== explicit) {
+function endpointFrom({ target, url, baseUrl }: ServerNames): Endpoint | undefined {
+	const named: Endpoint[] = [];
+	if (target && target !== ACTUALYZE_NO_TARGET) named.push(targetEndpoint(target));
+	if (url) named.push(baseUrlEndpoint(serverBaseUrl(url)));
+	if (baseUrl) named.push(baseUrlEndpoint(normalizeBaseUrl(baseUrl)));
+	const [first] = named;
+	if (first && named.some((endpoint) => endpoint.baseUrl !== first.baseUrl)) {
 		throw new ActualyzeConfigurationError(
-			`The Actualyze target and ${ACTUALYZE_OPENAI_BASE_URL_ENV} name different endpoints`,
+			`${ACTUALYZE_URL_ENV}, ${ACTUALYZE_TARGET_ENV}, and ${ACTUALYZE_OPENAI_BASE_URL_ENV} (or their flags) name different endpoints`,
 		);
 	}
-	return labelled ?? { baseUrl: explicit, env: { [ACTUALYZE_OPENAI_BASE_URL_ENV]: explicit } };
+	return first;
+}
+
+/** Production, the endpoint for a key when nothing names a server. */
+function defaultEndpoint(): Endpoint {
+	return targetEndpoint(ACTUALYZE_DEFAULT_TARGET);
+}
+
+/**
+ * The endpoint the selection (the CLI flags) and the environment name, each
+ * flag replacing its own variable, else production when `allowDefault`. A
+ * `-` target with nothing else names no endpoint and keeps the default from
+ * applying, so it returns undefined. Throws ActualyzeConfigurationError for
+ * an invalid value, a flag given without a value, or a disagreement.
+ */
+function ambientEndpoint(selection: Selection, ambient: ServerNames, allowDefault = true): Endpoint | undefined {
+	if (typeof selection.url === "boolean" || typeof selection.target === "boolean") {
+		throw new ActualyzeConfigurationError("An Actualyze server flag was given without a value");
+	}
+	// Empty values count as unset, so `ACTUALYZE_URL=` falls through.
+	const names: ServerNames = {
+		target: selection.target || ambient.target,
+		url: selection.url || ambient.url,
+		baseUrl: ambient.baseUrl,
+	};
+	const endpoint = endpointFrom(names);
+	if (endpoint || !allowDefault || names.target === ACTUALYZE_NO_TARGET) return endpoint;
+	return defaultEndpoint();
+}
+
+/** Whether a provider env holds any server setting, `-` included. */
+function namesServer(env: Record<string, string> | undefined): boolean {
+	return [ACTUALYZE_TARGET_ENV, ACTUALYZE_URL_ENV, ACTUALYZE_OPENAI_BASE_URL_ENV].some(
+		(name) => (env?.[name] ?? "") !== "",
+	);
+}
+
+function storedNames(credential: ApiKeyCredential | undefined): ServerNames {
+	return {
+		target: credentialValue(credential, ACTUALYZE_TARGET_ENV),
+		url: credentialValue(credential, ACTUALYZE_URL_ENV),
+		baseUrl: credentialValue(credential, ACTUALYZE_OPENAI_BASE_URL_ENV),
+	};
 }
 
 /**
  * Field-by-field precedence: a stored key wins over `ACTUALYZE_API_KEY`, and a
- * stored endpoint wins over the ambient one, which the selected target (the
- * CLI flag) or `ACTUALYZE_TARGET` names together with
- * `ACTUALYZE_OPENAI_BASE_URL`. Nothing defaults to production here: without a
- * stored or ambient endpoint there is no configuration, so a key never goes
- * to an endpoint that only a default chose. Corruption in a stored field
- * throws; invalid or contradictory ambient values make authentication
- * unavailable.
+ * stored endpoint wins over the ambient one (see ambientEndpoint), which is
+ * production when nothing names a server and `allowDefault` holds. With
+ * `ambient` undefined only the credential's own key and endpoint count, and
+ * nothing defaults. Corruption in a stored field throws; invalid or
+ * contradictory ambient values make authentication unavailable rather than
+ * fall back to production.
  */
 function configurationFrom(
 	credential: ApiKeyCredential | undefined,
-	selectedTarget: string | undefined,
-	ambient: AmbientValues,
+	selection: Selection,
+	ambient: AmbientValues | undefined,
+	allowDefault = true,
 ): ResolvedConfiguration | undefined {
 	const storedKey = credential?.key;
-	const rawKey = storedKey ?? ambient.apiKey;
+	const rawKey = storedKey ?? ambient?.apiKey;
 	if (!rawKey) return undefined;
-	const stored = endpointFrom(
-		credentialValue(credential, ACTUALYZE_TARGET_ENV),
-		credentialValue(credential, ACTUALYZE_OPENAI_BASE_URL_ENV),
-	);
+	const names = storedNames(credential);
+	const stored = endpointFrom(names);
 	let endpoint = stored;
-	if (!endpoint) {
+	if (!endpoint && ambient) {
 		try {
-			// Empty values count as unset, so `ACTUALYZE_TARGET=` falls through.
-			endpoint = endpointFrom(selectedTarget || ambient.target, ambient.baseUrl);
+			// A saved `-` target keeps its key from the default, as an ambient one does.
+			endpoint = ambientEndpoint(selection, ambient, allowDefault && names.target !== ACTUALYZE_NO_TARGET);
 		} catch (error) {
 			if (error instanceof ActualyzeConfigurationError) return undefined;
 			throw error;
@@ -179,6 +257,7 @@ function configurationFrom(
 async function contextAmbient(ctx: AuthContext): Promise<AmbientValues> {
 	return {
 		target: await ctx.env(ACTUALYZE_TARGET_ENV),
+		url: await ctx.env(ACTUALYZE_URL_ENV),
 		baseUrl: await ctx.env(ACTUALYZE_OPENAI_BASE_URL_ENV),
 		apiKey: await ctx.env(ACTUALYZE_API_KEY_ENV),
 	};
@@ -187,6 +266,7 @@ async function contextAmbient(ctx: AuthContext): Promise<AmbientValues> {
 function processAmbient(): AmbientValues {
 	return {
 		target: process.env[ACTUALYZE_TARGET_ENV],
+		url: process.env[ACTUALYZE_URL_ENV],
 		baseUrl: process.env[ACTUALYZE_OPENAI_BASE_URL_ENV],
 		apiKey: process.env[ACTUALYZE_API_KEY_ENV],
 	};
@@ -208,7 +288,7 @@ function isRestorableModel(model: AnyModel, baseUrl: string): model is Model<"op
  */
 function storedConfiguration(credential: ApiKeyCredential): ResolvedConfiguration | undefined {
 	try {
-		return configurationFrom(credential, undefined, { target: undefined, baseUrl: undefined, apiKey: undefined });
+		return configurationFrom(credential, { target: undefined, url: undefined }, undefined);
 	} catch {
 		return undefined;
 	}
@@ -216,7 +296,8 @@ function storedConfiguration(credential: ApiKeyCredential): ResolvedConfiguratio
 
 function refreshConfiguration(
 	credential: ApiKeyCredential | undefined,
-	selectedTarget: string | undefined,
+	selection: Selection,
+	allowDefault = true,
 ): ResolvedConfiguration | undefined {
 	// refreshModels has no AuthContext, so ambient values come from
 	// process.env (login reads process.env directly for the same reason).
@@ -225,29 +306,24 @@ function refreshConfiguration(
 	// lastResolvedConfiguration fallback in the caller only affects
 	// cache-only restore.
 	try {
-		return configurationFrom(credential, selectedTarget, processAmbient());
+		return configurationFrom(credential, selection, processAmbient(), allowDefault);
 	} catch {
 		return undefined;
 	}
 }
 
 /**
- * Login's endpoint: the one the selected target, `ACTUALYZE_TARGET`, and
- * `ACTUALYZE_OPENAI_BASE_URL` name, else production. The key prompt names the
- * host, so the member confirms production by entering a key for it. A `-`
- * target without a base URL selects no endpoint, and login refuses it rather
- * than choose production.
+ * Login's endpoint: the one the flags and the environment name, else
+ * production. The key prompt names the host, so the member sees which server
+ * the key is for. A `-` target with nothing else selects no endpoint, and
+ * login refuses it rather than choose production.
  */
-function loginEndpoint(selectedTarget: string | undefined): Endpoint {
-	const target = selectedTarget || process.env[ACTUALYZE_TARGET_ENV];
-	const endpoint = endpointFrom(target, process.env[ACTUALYZE_OPENAI_BASE_URL_ENV]);
+function loginEndpoint(selection: Selection): Endpoint {
+	const endpoint = ambientEndpoint(selection, processAmbient());
 	if (endpoint) return endpoint;
-	if (target === ACTUALYZE_NO_TARGET) {
-		throw new ActualyzeConfigurationError(
-			`The Actualyze target "-" selects no endpoint; set ${ACTUALYZE_OPENAI_BASE_URL_ENV} or a target label to log in`,
-		);
-	}
-	return targetEndpoint(ACTUALYZE_DEFAULT_TARGET);
+	throw new ActualyzeConfigurationError(
+		`The Actualyze target "-" selects no endpoint; set ${ACTUALYZE_URL_ENV} to log in`,
+	);
 }
 
 /**
@@ -289,7 +365,11 @@ function withRequestMetadata(
 }
 
 function streamBaseUrl(env: Record<string, string> | undefined): string {
-	const endpoint = endpointFrom(env?.[ACTUALYZE_TARGET_ENV], env?.[ACTUALYZE_OPENAI_BASE_URL_ENV]);
+	const endpoint = endpointFrom({
+		target: env?.[ACTUALYZE_TARGET_ENV],
+		url: env?.[ACTUALYZE_URL_ENV],
+		baseUrl: env?.[ACTUALYZE_OPENAI_BASE_URL_ENV],
+	});
 	if (!endpoint) throw new Error("Actualyze request is missing its resolved endpoint configuration");
 	return endpoint.baseUrl;
 }
@@ -300,7 +380,7 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 	let pendingCatalog: PendingCatalog | undefined;
 	const streams = openAICompletionsApi();
 	const underlyingFetch = options.fetch ?? globalThis.fetch;
-	const selectedTarget = (): string | undefined => options.target?.();
+	const selected = (): Selection => ({ target: options.target?.(), url: options.url?.() });
 
 	const installCatalog = (catalog: readonly Model<"openai-completions">[]): void => {
 		models = catalog;
@@ -330,7 +410,7 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 				login: async (interaction): Promise<ApiKeyCredential> => {
 					// Login does not prompt for an endpoint. Resolve it first so an
 					// invalid selection fails before the key prompt.
-					const endpoint = loginEndpoint(selectedTarget());
+					const endpoint = loginEndpoint(selected());
 					const enteredKey = await interaction.prompt({
 						type: "secret",
 						message: `Actualyze API key for ${endpointLabel(endpoint.baseUrl)}`,
@@ -350,7 +430,7 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 				check: async ({ ctx, credential }) => {
 					let configuration: ResolvedConfiguration | undefined;
 					try {
-						configuration = configurationFrom(credential, selectedTarget(), await contextAmbient(ctx));
+						configuration = configurationFrom(credential, selected(), await contextAmbient(ctx));
 					} catch (error) {
 						if (error instanceof ActualyzeConfigurationError) return undefined;
 						throw error;
@@ -360,7 +440,7 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 					return { type: "api_key", source: configuration.source };
 				},
 				resolve: async ({ ctx, credential }): Promise<AuthResult | undefined> => {
-					const configuration = configurationFrom(credential, selectedTarget(), await contextAmbient(ctx));
+					const configuration = configurationFrom(credential, selected(), await contextAmbient(ctx));
 					if (!configuration) return undefined;
 					lastResolvedConfiguration = configuration;
 					return {
@@ -377,7 +457,11 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 		getModels: () => models,
 		refreshModels: async (context: RefreshModelsContext): Promise<void> => {
 			const credential = context.credential?.type === "api_key" ? context.credential : undefined;
-			const configuration = refreshConfiguration(credential, selectedTarget()) ?? lastResolvedConfiguration;
+			// The last resolved configuration only restores a cached catalog. A
+			// refresh that resolves nothing now, such as after a logout, must
+			// not send that configuration's key anywhere.
+			const current = refreshConfiguration(credential, selected());
+			const configuration = current ?? lastResolvedConfiguration;
 			if (!configuration) return;
 
 			if (
@@ -434,7 +518,7 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 				}
 			}
 
-			if (!context.allowNetwork || context.signal.aborted) return;
+			if (!current || !context.allowNetwork || context.signal.aborted) return;
 			const catalog = await new ActualyzeClient(configuration.baseUrl, configuration.apiKey, options).list(
 				context.signal,
 			);
@@ -464,18 +548,28 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 		},
 	};
 
-	const primeCatalog = async ({ modelId, cached, credential, signal }: PrimeCatalogOptions = {}): Promise<boolean> => {
+	const primeCatalog = async ({
+		modelId,
+		cached,
+		credential,
+		storedNamesServer,
+		signal,
+	}: PrimeCatalogOptions = {}): Promise<boolean> => {
 		// Called before pi resolves auth. A stored credential's fields win
 		// over the environment's in every later refresh, so with both a key
 		// and an endpoint of its own it names the configuration pi's startup
 		// refresh resolves. Its key must not reach an endpoint that only the
-		// environment or the flag chose, so without one of them a run that
-		// names a model fetches with the environment's own key and endpoint,
-		// as it would with no stored credential, and any other run fetches
-		// nothing.
+		// environment, a flag or the default chose, so without one of them a
+		// run that names a model fetches with the environment's own key and
+		// endpoint, as it would with no stored credential, and any other run
+		// fetches nothing. When the stored entry holds server settings of any
+		// kind, that fetch gets no default, since resolve() would not send the
+		// environment's key there either.
 		const stored = credential ? storedConfiguration(credential) : undefined;
 		const useEnvironment = credential === undefined || modelId !== undefined;
-		const configuration = stored ?? (useEnvironment ? refreshConfiguration(undefined, selectedTarget()) : undefined);
+		const allowDefault = !(storedNamesServer ?? namesServer(credential?.env));
+		const configuration =
+			stored ?? (useEnvironment ? refreshConfiguration(undefined, selected(), allowDefault) : undefined);
 		if (!configuration) return false;
 		// pi's startup refresh restores a cached catalog only when every entry
 		// belongs to this endpoint (see refreshModels), and then it resolves

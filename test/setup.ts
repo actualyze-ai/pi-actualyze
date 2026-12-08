@@ -11,6 +11,7 @@ import { afterAll } from "vitest";
 // need the ambient credentials, so they are exempt.
 if (process.env.ACTUALYZE_LIVE_TEST !== "1" && process.env.ACTUALYZE_CONTRACT_TEST !== "1") {
 	delete process.env.ACTUALYZE_TARGET;
+	delete process.env.ACTUALYZE_URL;
 	delete process.env.ACTUALYZE_API_KEY;
 	delete process.env.ACTUALYZE_BASE_URL;
 	delete process.env.ACTUALYZE_OPENAI_BASE_URL;

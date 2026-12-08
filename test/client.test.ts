@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ActualyzeClient } from "../src/client.js";
 import { jsonResponse, modelEntry } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://app.actualyze.ai/openai/v1";
 
 describe("Actualyze client aggregate budget", () => {
 	it("applies the default 10-second budget when no budgetMs option is given", async () => {

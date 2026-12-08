@@ -4,7 +4,7 @@ import { parseCatalog } from "../src/catalog.js";
 import { createActualyzeProvider } from "../src/provider.js";
 import { jsonResponse, modelEntry } from "./fixtures.js";
 
-const baseUrl = "https://customer.actualyze.ai/openai/v1";
+const baseUrl = "https://app.actualyze.ai/openai/v1";
 
 function sseResponse(): Response {
 	const events = [
@@ -64,7 +64,7 @@ describe("native guarded OpenAI streaming", () => {
 		const result = await controller.provider
 			.streamSimple(model, normalizeContext(context), {
 				apiKey: "stream-secret",
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "app" },
 				maxTokens: 64,
 				fetch: async () => {
 					throw new Error("caller fetch must not bypass the provider guard");
@@ -99,11 +99,48 @@ describe("native guarded OpenAI streaming", () => {
 		expect(network).toHaveBeenCalledOnce();
 	});
 
+	it.each<Record<string, string>>([
+		{ ACTUALYZE_URL: "http://127.0.0.1:8080" },
+		{ ACTUALYZE_URL: "http://127.0.0.1:8080", ACTUALYZE_TARGET: "-" },
+		{ ACTUALYZE_URL: "http://127.0.0.1:8080", ACTUALYZE_OPENAI_BASE_URL: "http://127.0.0.1:8080/openai/v1" },
+	])("sends inference to the server the resolved env %j names", async (env) => {
+		const loopback = "http://127.0.0.1:8080/openai/v1";
+		const network = vi.fn<typeof fetch>(async (input, init) => {
+			const request = input instanceof Request ? input : new Request(input, init);
+			expect(request.url).toBe(`${loopback}/chat/completions`);
+			return sseResponse();
+		});
+		const controller = createActualyzeProvider({ fetch: network });
+		const [model] = parseCatalog({ data: [modelEntry("own-model")] }, loopback);
+		const result = await controller.provider
+			.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "Say OK", timestamp: 1 }] }), {
+				apiKey: "run-key",
+				env,
+			})
+			.result();
+		expect(result.content).toEqual([{ type: "text", text: "OK" }]);
+		expect(network).toHaveBeenCalledOnce();
+	});
+
+	// The request env carries no default: production applies only through the
+	// env that auth resolution returned for it.
 	it.each<{ env: Record<string, string>; message: RegExp }>([
 		{ env: {}, message: /missing its resolved endpoint/u },
 		{ env: { ACTUALYZE_TARGET: "-" }, message: /missing its resolved endpoint/u },
+		{ env: { ACTUALYZE_URL: "https://app.actualyze.ai/openai/v1" }, message: /only a scheme, host, and port/u },
 		{
-			env: { ACTUALYZE_TARGET: "customer", ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
+			env: { ACTUALYZE_URL: "https://actualyze.example.com", ACTUALYZE_TARGET: "app" },
+			message: /different endpoints/u,
+		},
+		{
+			env: {
+				ACTUALYZE_URL: "https://app.actualyze.ai",
+				ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1",
+			},
+			message: /different endpoints/u,
+		},
+		{
+			env: { ACTUALYZE_TARGET: "app", ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
 			message: /different endpoints/u,
 		},
 	])("refuses a request whose env is $env before sending the key", ({ env, message }) => {
@@ -131,7 +168,7 @@ describe("native guarded OpenAI streaming", () => {
 		const result = await controller.provider
 			.streamSimple(model, normalizeContext(context), {
 				apiKey: secret,
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "app" },
 				maxRetries: 0,
 			})
 			.result();
@@ -143,11 +180,11 @@ describe("native guarded OpenAI streaming", () => {
 	it("rejects a stale model before sending the active target credential", () => {
 		const network = vi.fn<typeof fetch>();
 		const controller = createActualyzeProvider({ fetch: network });
-		const [stale] = parseCatalog({ data: [modelEntry("stale")] }, "https://old.actualyze.ai/openai/v1");
+		const [stale] = parseCatalog({ data: [modelEntry("stale")] }, "https://actualyze.example.com/openai/v1");
 		expect(() =>
 			controller.provider.streamSimple(stale, normalizeContext({ messages: [] }), {
 				apiKey: "new-target-secret",
-				env: { ACTUALYZE_TARGET: "customer" },
+				env: { ACTUALYZE_TARGET: "app" },
 			}),
 		).toThrow(/another target/u);
 		expect(network).not.toHaveBeenCalled();
@@ -163,7 +200,7 @@ describe("native guarded OpenAI streaming", () => {
 			credential: {
 				type: "api_key",
 				key: "b-key",
-				env: { ACTUALYZE_TARGET: "target-b" },
+				env: { ACTUALYZE_TARGET: "app" },
 			},
 			allowNetwork: true,
 			signal: new AbortController().signal,
@@ -172,12 +209,12 @@ describe("native guarded OpenAI streaming", () => {
 				return true;
 			},
 		});
-		const [retainedA] = parseCatalog({ data: [modelEntry("a-only-model")] }, "https://target-b.actualyze.ai/openai/v1");
+		const [retainedA] = parseCatalog({ data: [modelEntry("a-only-model")] }, "https://app.actualyze.ai/openai/v1");
 		network.mockClear();
 		expect(() =>
 			controller.provider.streamSimple(retainedA, normalizeContext({ messages: [] }), {
 				apiKey: "b-key",
-				env: { ACTUALYZE_TARGET: "target-b" },
+				env: { ACTUALYZE_TARGET: "app" },
 			}),
 		).toThrow(/not in the discovered catalog/u);
 		expect(network).not.toHaveBeenCalled();
