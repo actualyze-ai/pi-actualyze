@@ -28,9 +28,13 @@ async function runtime(
 	return { controller, models };
 }
 
-function loginInteraction(target: string, key: string) {
-	// Login does not prompt for a target; select it through ACTUALYZE_TARGET.
-	vi.stubEnv("ACTUALYZE_TARGET", target);
+const appBaseUrl = "https://app.actualyze.ai/openai/v1";
+const otherServer = "https://actualyze.example.com";
+
+/** Login to production, or to `server` when given. */
+function loginInteraction(key: string, server?: string) {
+	// Login does not prompt for a server; select it through ACTUALYZE_URL.
+	vi.stubEnv("ACTUALYZE_URL", server ?? "");
 	const answers = [key];
 	return {
 		signal: new AbortController().signal,
@@ -79,7 +83,7 @@ describe("pi Models lifecycle integration", () => {
 		);
 		const first = await runtime(credentials, modelsStore, network);
 
-		await first.models.login("actualyze", "api_key", loginInteraction("customer", "first-key"));
+		await first.models.login("actualyze", "api_key", loginInteraction("first-key"));
 		expect(first.models.getModels("actualyze").map((model) => model.id)).toEqual(["catalog-a", "catalog-b"]);
 		expect((await first.models.getAvailable("actualyze")).map((model) => model.id)).toEqual(["catalog-a", "catalog-b"]);
 		await first.models.refresh({
@@ -109,11 +113,11 @@ describe("pi Models lifecycle integration", () => {
 		const network = vi.fn<typeof fetch>(async (input) => {
 			const hostname = new URL(input instanceof Request ? input.url : input).hostname;
 			return jsonResponse({
-				data: [modelEntry(hostname.startsWith("second.") ? "second-model" : "first-model")],
+				data: [modelEntry(hostname === "actualyze.example.com" ? "second-model" : "first-model")],
 			});
 		});
 		const instance = await runtime(credentials, modelsStore, network);
-		await instance.models.login("actualyze", "api_key", loginInteraction("first", "first-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("first-key"));
 		await instance.models.refresh({
 			allowNetwork: false,
 			providers: ["actualyze"],
@@ -123,7 +127,7 @@ describe("pi Models lifecycle integration", () => {
 		await instance.models.logout("actualyze");
 		expect(await instance.models.getAvailable("actualyze")).toEqual([]);
 
-		await instance.models.login("actualyze", "api_key", loginInteraction("second", "second-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("second-key", otherServer));
 		expect(instance.models.getModels("actualyze").map((model) => model.id)).toEqual(["second-model"]);
 		await instance.models.refresh({
 			allowNetwork: false,
@@ -143,19 +147,20 @@ describe("pi Models lifecycle integration", () => {
 			return jsonResponse({ data: [modelEntry("shared-model-id")] });
 		});
 		const instance = await runtime(credentials, modelsStore, network);
-		await instance.models.login("actualyze", "api_key", loginInteraction("target-a", "target-a-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("other-key", otherServer));
 		const [model] = instance.models.getModels("actualyze");
-		expect(model?.baseUrl).toBe("https://target-a.actualyze.ai/openai/v1");
+		expect(model?.baseUrl).toBe(`${otherServer}/openai/v1`);
 
-		// The stored target-a credential wins auth resolution, so the model keeps
-		// target A's baseUrl while the request env names target B: this exercises
-		// the direct baseUrl-mismatch guard. (The next test covers pi's auth
-		// rewrite and the catalog-provenance guard.)
+		// pi lays the request env over the stored credential's, so this env
+		// replaces the saved base URL with production's while the model keeps
+		// the other server's baseUrl: this exercises the direct
+		// baseUrl-mismatch guard. (The next test covers pi's auth rewrite and
+		// the catalog-provenance guard.)
 		const result = await instance.models
 			.streamSimple(
 				model,
 				{ messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
-				{ env: { ACTUALYZE_TARGET: "target-b" } },
+				{ env: { ACTUALYZE_OPENAI_BASE_URL: appBaseUrl } },
 			)
 			.result();
 		expect(result.stopReason).toBe("error");
@@ -164,7 +169,7 @@ describe("pi Models lifecycle integration", () => {
 
 		const accepted = network.mock.calls.every(
 			(call) =>
-				new URL(call[0] instanceof Request ? call[0].url : String(call[0])).hostname === "target-a.actualyze.ai",
+				new URL(call[0] instanceof Request ? call[0].url : String(call[0])).hostname === "actualyze.example.com",
 		);
 		expect(accepted).toBe(true);
 	});
@@ -178,28 +183,28 @@ describe("pi Models lifecycle integration", () => {
 				throw new Error("cross-target inference must be refused before dispatch");
 			}
 			return jsonResponse({
-				data: [modelEntry(url.hostname.startsWith("target-b.") ? "b-only-model" : "a-only-model")],
+				data: [modelEntry(url.hostname === "actualyze.example.com" ? "b-only-model" : "a-only-model")],
 			});
 		});
 		const instance = await runtime(credentials, modelsStore, network);
-		await instance.models.login("actualyze", "api_key", loginInteraction("target-a", "target-a-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("app-key"));
 		const [retainedA] = instance.models.getModels("actualyze");
 		expect(retainedA?.id).toBe("a-only-model");
-		expect(retainedA?.baseUrl).toBe("https://target-a.actualyze.ai/openai/v1");
+		expect(retainedA?.baseUrl).toBe(appBaseUrl);
 
-		// Switch the stored credential to target B and install B's catalog, which
-		// does not contain the retained A-only id.
+		// Switch the stored credential to another server and install its
+		// catalog, which does not contain the retained production-only id.
 		await credentials.modify("actualyze", async () => ({
 			type: "api_key",
-			key: "target-b-key",
-			env: { ACTUALYZE_TARGET: "target-b" },
+			key: "other-key",
+			env: { ACTUALYZE_OPENAI_BASE_URL: `${otherServer}/openai/v1` },
 		}));
 		await instance.models.refresh({ force: true, providers: ["actualyze"] });
 		expect(instance.models.getModels("actualyze").map((model) => model.id)).toEqual(["b-only-model"]);
 
-		// prepareRequest re-resolves auth (now target B) and rewrites the retained
-		// model's baseUrl to B, so both baseUrl comparisons pass; only the
-		// catalog-provenance check can refuse the A-only id.
+		// prepareRequest re-resolves auth (now the other server) and rewrites the
+		// retained model's baseUrl to it, so both baseUrl comparisons pass; only
+		// the catalog-provenance check can refuse the production-only id.
 		const result = await instance.models
 			.streamSimple(retainedA, {
 				messages: [{ role: "user", content: "Hello", timestamp: 1 }],
@@ -220,7 +225,7 @@ describe("pi Models lifecycle integration", () => {
 		const stored = {
 			type: "api_key",
 			key: "stored-key",
-			env: { ACTUALYZE_TARGET: "customer" },
+			env: { ACTUALYZE_TARGET: "app" },
 		} as const;
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("actualyze", async () => stored);
@@ -235,7 +240,7 @@ describe("pi Models lifecycle integration", () => {
 		expect(result.errors.size).toBe(0);
 		expect((await models.getAvailable("actualyze")).map((model) => model.id)).toEqual(["primed"]);
 		expect((await modelsStore.read("actualyze"))?.models).toMatchObject([
-			{ id: "primed", baseUrl: "https://customer.actualyze.ai/openai/v1" },
+			{ id: "primed", baseUrl: "https://app.actualyze.ai/openai/v1" },
 		]);
 		expect(network).toHaveBeenCalledOnce();
 	});
@@ -253,7 +258,7 @@ describe("pi Models lifecycle integration", () => {
 				: jsonResponse({ data: [modelEntry("last-valid")] }),
 		);
 		const instance = await runtime(credentials, modelsStore, network);
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "old-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("old-key"));
 		await instance.models.refresh({
 			allowNetwork: false,
 			providers: ["actualyze"],
@@ -261,7 +266,7 @@ describe("pi Models lifecycle integration", () => {
 		await credentials.modify("actualyze", async () => ({
 			type: "api_key",
 			key: "rotated-key",
-			env: { ACTUALYZE_TARGET: "customer" },
+			env: { ACTUALYZE_TARGET: "app" },
 		}));
 		rejectRefresh = true;
 
@@ -276,7 +281,6 @@ describe("pi Models lifecycle integration", () => {
 });
 
 describe("models.json modelOverrides for Actualyze models", () => {
-	const customerBaseUrl = "https://customer.actualyze.ai/openai/v1";
 	const override = { contextWindow: 1_000_000, maxTokens: 32_000 };
 	const overridden = { id: "unlisted-limits", ...override };
 	const tempDirs: string[] = [];
@@ -313,7 +317,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 		);
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
 
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("app-key"));
 		expect(await instance.models.checkAuth("actualyze")).toEqual({
 			type: "api_key",
 			source: "stored credential",
@@ -343,7 +347,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 			return completionResponse();
 		});
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("app-key"));
 		const [model] = instance.models.getModels("actualyze");
 		const streamSimple = vi.spyOn(instance.controller.provider, "streamSimple");
 		const stream = vi.spyOn(instance.controller.provider, "stream");
@@ -354,7 +358,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 		expect([simpleResult.stopReason, streamResult.stopReason]).toEqual(["stop", "stop"]);
 		const expectedModel = expect.objectContaining({
 			...overridden,
-			baseUrl: customerBaseUrl,
+			baseUrl: appBaseUrl,
 		});
 		expect(streamSimple).toHaveBeenCalledWith(expectedModel, expect.anything(), expect.anything());
 		expect(stream).toHaveBeenCalledWith(expectedModel, expect.anything(), expect.anything());
@@ -368,8 +372,8 @@ describe("models.json modelOverrides for Actualyze models", () => {
 				guarded: metadata !== null,
 			})),
 		).toEqual([
-			{ host: "customer.actualyze.ai", guarded: true },
-			{ host: "customer.actualyze.ai", guarded: true },
+			{ host: "app.actualyze.ai", guarded: true },
+			{ host: "app.actualyze.ai", guarded: true },
 		]);
 	});
 
@@ -392,7 +396,7 @@ describe("models.json modelOverrides for Actualyze models", () => {
 			}),
 		);
 		const instance = await runtime(credentials, modelsStore, network, modelsJson({ "unlisted-limits": override }));
-		await instance.models.login("actualyze", "api_key", loginInteraction("customer", "customer-key"));
+		await instance.models.login("actualyze", "api_key", loginInteraction("app-key"));
 
 		generation = 2;
 		const refresh = await instance.models.refresh({
@@ -412,12 +416,12 @@ describe("models.json modelOverrides for Actualyze models", () => {
 		]);
 	});
 
+	// The environment names only a key, so the catalog is production's.
 	it("applies the override to a catalog restored at startup for an environment-only key", async () => {
 		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
-		vi.stubEnv("ACTUALYZE_TARGET", "customer");
 		const modelsStore = new InMemoryModelsStore();
 		await modelsStore.write("actualyze", {
-			models: parseCatalog({ data: [unlistedLimits()] }, customerBaseUrl),
+			models: parseCatalog({ data: [unlistedLimits()] }, appBaseUrl),
 			checkedAt: 1,
 		});
 		const bodies: Record<string, unknown>[] = [];

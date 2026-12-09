@@ -30,6 +30,7 @@ function piEnvironment(agentDir: string, env: Record<string, string> = {}): Node
 		...Object.fromEntries(inherited),
 		PI_CODING_AGENT_DIR: agentDir,
 		ACTUALYZE_TARGET: "",
+		ACTUALYZE_URL: "",
 		ACTUALYZE_API_KEY: "",
 		ACTUALYZE_OPENAI_BASE_URL: "",
 		NO_COLOR: "1",
@@ -267,45 +268,57 @@ describe("pi package integration", () => {
 		expect(result.stderr).not.toMatch(/failed to load|extension error/iu);
 	});
 
-	it("accepts --actualyze-target where pi rejects an unregistered flag", () => {
+	it("accepts --actualyze-url and --actualyze-target where pi rejects an unregistered flag", () => {
 		// --list-models exits before pi validates extension flags, so use print
 		// mode, which reports flag diagnostics before it looks for a model. The
 		// unregistered control proves this invocation does validate flags.
 		const printArgs = ["--offline", "--no-session", "-p", "hi"];
-		const accepted = runPi([...printArgs, "--actualyze-target", "staging"]);
-		expect(accepted.stderr).not.toMatch(/Unknown option|requires a value/u);
+		const url = runPi([...printArgs, "--actualyze-url", "https://actualyze.example.com"]);
+		expect(url.stderr).not.toMatch(/Unknown option|requires a value/u);
+		const target = runPi([...printArgs, "--actualyze-target", "app"]);
+		expect(target.stderr).not.toMatch(/Unknown option|requires a value/u);
 		// pi reads a `-` after a space as another option, so `-` needs the `=` form.
 		const none = runPi([...printArgs, "--actualyze-target=-"]);
 		expect(none.stderr).not.toMatch(/Unknown option|requires a value/u);
-		const rejected = runPi([...printArgs, "--actualyze-unregistered", "staging"]);
+		const rejected = runPi([...printArgs, "--actualyze-unregistered", "app"]);
 		expect(rejected.stderr).toMatch(/Unknown option: --actualyze-unregistered/u);
 	});
 
-	// pi runs its startup cache-only refresh before it applies extension flag
-	// values. Without the argv fallback in index.ts the provider would see no
-	// target there, so it would restore and list nothing.
-	it("restores the --actualyze-target cache at startup for a key-only environment", () => {
-		const cached = parseCatalog({ data: [modelEntry("staging-cached")] }, "https://staging.actualyze.ai/openai/v1");
-		const result = runPi(["--offline", "--actualyze-target", "staging", "--list-models"], {
+	it("restores production's cache at startup for a key-only environment", () => {
+		const cached = parseCatalog({ data: [modelEntry("app-cached")] }, "https://app.actualyze.ai/openai/v1");
+		const result = runPi(["--offline", "--list-models"], {
 			env: { ACTUALYZE_API_KEY: "test-key" },
 			modelsStore: { actualyze: { models: cached } },
 		});
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toMatch(/staging-cached/u);
+		expect(result.stdout).toMatch(/app-cached/u);
+	});
+
+	// pi runs its startup cache-only refresh before it applies extension flag
+	// values. Without the argv fallback in index.ts the provider would see
+	// production there and drop the selected server's cache.
+	it("restores the --actualyze-url cache at startup for a key-only environment", () => {
+		const cached = parseCatalog({ data: [modelEntry("server-cached")] }, "https://actualyze.example.com/openai/v1");
+		const result = runPi(["--offline", "--actualyze-url", "https://actualyze.example.com", "--list-models"], {
+			env: { ACTUALYZE_API_KEY: "test-key" },
+			modelsStore: { actualyze: { models: cached } },
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/server-cached/u);
 	});
 
 	it("selects no target with --actualyze-target=- over ACTUALYZE_TARGET", () => {
-		const cached = parseCatalog({ data: [modelEntry("staging-cached")] }, "https://staging.actualyze.ai/openai/v1");
+		const cached = parseCatalog({ data: [modelEntry("app-cached")] }, "https://app.actualyze.ai/openai/v1");
 		const options = {
-			env: { ACTUALYZE_API_KEY: "test-key", ACTUALYZE_TARGET: "staging" },
+			env: { ACTUALYZE_API_KEY: "test-key", ACTUALYZE_TARGET: "app" },
 			modelsStore: { actualyze: { models: cached } },
 		};
 		const control = runPi(["--offline", "--list-models"], options);
 		expect(control.status, control.stderr).toBe(0);
-		expect(control.stdout).toMatch(/staging-cached/u);
+		expect(control.stdout).toMatch(/app-cached/u);
 		const none = runPi(["--offline", "--actualyze-target=-", "--list-models"], options);
 		expect(none.status, none.stderr).toBe(0);
-		expect(none.stdout).not.toMatch(/staging-cached/u);
+		expect(none.stdout).not.toMatch(/app-cached/u);
 	});
 
 	describe("against a loopback endpoint", () => {
@@ -399,7 +412,7 @@ describe("pi package integration", () => {
 		// RPC mode refreshes catalogs from the network right after startup.
 		// Every HTTPS request goes through the endpoint as a proxy, so a key
 		// sent to any *.actualyze.ai host shows up as a refused CONNECT.
-		it("sends a key from an environment that names no endpoint nowhere at startup", async () => {
+		it("sends a key-only environment's key to production at startup, and nowhere with ACTUALYZE_TARGET=-", async () => {
 			const endpoint = await startEndpoint();
 			const viaProxy = {
 				HTTP_PROXY: "",
@@ -415,22 +428,22 @@ describe("pi package integration", () => {
 			const actualyzeTunnels = (): string[] =>
 				endpoint.tunnels.filter((tunnel) => tunnel.endsWith(".actualyze.ai:443"));
 			try {
-				// Control: with a target, the startup refresh reaches the proxy.
+				// With only a key, the startup refresh reaches production through the proxy.
 				const started = Date.now();
 				await runPiAsync(
 					rpc,
 					agentDirs[0] ?? "",
-					{ ...viaProxy, ACTUALYZE_API_KEY: "run-key", ACTUALYZE_TARGET: "app" },
+					{ ...viaProxy, ACTUALYZE_API_KEY: "run-key" },
 					until(() => actualyzeTunnels().length > 0, 20_000),
 				);
-				expect(actualyzeTunnels()).toContain("app.actualyze.ai:443");
+				expect(new Set(actualyzeTunnels())).toEqual(new Set(["app.actualyze.ai:443"]));
 				const window = Math.max(3_000, 2 * (Date.now() - started));
 
 				endpoint.tunnels.length = 0;
 				await runPiAsync(
 					rpc,
 					agentDirs[1] ?? "",
-					{ ...viaProxy, ACTUALYZE_API_KEY: "run-key" },
+					{ ...viaProxy, ACTUALYZE_API_KEY: "run-key", ACTUALYZE_TARGET: "-" },
 					new Promise((done) => setTimeout(done, window)),
 				);
 				expect(actualyzeTunnels()).toEqual([]);

@@ -35,8 +35,19 @@ function requestedHost(call: Parameters<typeof fetch> | undefined): string | und
 	return new URL(input instanceof Request ? input.url : input).hostname;
 }
 
-function credential(target = "customer", key = "secret"): ApiKeyCredential {
+/** Production, the endpoint a key goes to when nothing names a server. */
+const appBaseUrl = "https://app.actualyze.ai/openai/v1";
+/** Another server, named by a server address or a full base URL. */
+const otherServer = "https://actualyze.example.com";
+const otherBaseUrl = `${otherServer}/openai/v1`;
+
+function credential(target = "app", key = "secret"): ApiKeyCredential {
 	return { type: "api_key", key, env: { ACTUALYZE_TARGET: target } };
+}
+
+/** A saved login for the other server, in the shape login saves for a server address. */
+function serverCredential(key = "secret"): ApiKeyCredential {
+	return { type: "api_key", key, env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl } };
 }
 
 function refreshContext(
@@ -53,24 +64,24 @@ function refreshContext(
 const catalogPayload = { data: [modelEntry("model-a"), modelEntry("model-b")] };
 
 describe("native Actualyze provider auth", () => {
-	it("resolves stored fields before the selected target and ambient values", async () => {
-		const { provider } = createActualyzeProvider({ target: () => "flagged" });
+	it("resolves stored fields before the selected server and ambient values", async () => {
+		const { provider } = createActualyzeProvider({ url: () => otherServer });
 		const resolve = provider.auth.apiKey?.resolve;
 		expect(resolve).toBeDefined();
 		const result = await resolve?.({
 			ctx: authContext({
-				ACTUALYZE_TARGET: "ambient",
+				ACTUALYZE_URL: otherServer,
 				ACTUALYZE_API_KEY: "ambient-key",
 			}),
-			credential: credential("stored", "stored-key"),
+			credential: credential("app", "stored-key"),
 			signal: new AbortController().signal,
 		});
 		expect(result).toEqual({
 			auth: {
 				apiKey: "stored-key",
-				baseUrl: "https://stored.actualyze.ai/openai/v1",
+				baseUrl: appBaseUrl,
 			},
-			env: { ACTUALYZE_TARGET: "stored" },
+			env: { ACTUALYZE_TARGET: "app" },
 			source: "stored credential",
 		});
 	});
@@ -81,7 +92,7 @@ describe("native Actualyze provider auth", () => {
 		await expect(
 			resolve?.({
 				ctx: authContext({
-					ACTUALYZE_TARGET: "team",
+					ACTUALYZE_URL: otherServer,
 					ACTUALYZE_API_KEY: "ambient-key",
 				}),
 				signal: new AbortController().signal,
@@ -89,12 +100,12 @@ describe("native Actualyze provider auth", () => {
 		).resolves.toMatchObject({
 			auth: {
 				apiKey: "ambient-key",
-				baseUrl: "https://team.actualyze.ai/openai/v1",
+				baseUrl: otherBaseUrl,
 			},
 		});
 		await expect(
 			resolve?.({
-				ctx: authContext({ ACTUALYZE_TARGET: "team" }),
+				ctx: authContext({ ACTUALYZE_URL: otherServer }),
 				signal: new AbortController().signal,
 			}),
 		).resolves.toBeUndefined();
@@ -110,7 +121,7 @@ describe("native Actualyze provider auth", () => {
 		await expect(
 			resolve?.({
 				ctx: authContext({
-					ACTUALYZE_TARGET: "team",
+					ACTUALYZE_URL: otherServer,
 					ACTUALYZE_API_KEY: "bad key",
 				}),
 				signal: new AbortController().signal,
@@ -159,7 +170,7 @@ describe("native Actualyze provider auth", () => {
 		const { provider } = createActualyzeProvider();
 		await expect(
 			provider.auth.apiKey?.resolve({
-				ctx: authContext({ ACTUALYZE_TARGET: "customer" }),
+				ctx: authContext({ ACTUALYZE_TARGET: "app" }),
 				credential: { type: "api_key", key: "bad key" },
 				signal: new AbortController().signal,
 			}),
@@ -170,7 +181,7 @@ describe("native Actualyze provider auth", () => {
 		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 		const controller = createActualyzeProvider({
 			fetch: network,
-			target: () => "Customer",
+			target: () => "App",
 		});
 		const answers = ["login-secret"];
 		const interaction: AuthInteraction = {
@@ -181,7 +192,7 @@ describe("native Actualyze provider auth", () => {
 
 		await expect(
 			controller.provider.auth.apiKey?.login?.(interaction as AuthInteraction & { signal: AbortSignal }),
-		).resolves.toEqual(credential("customer", "login-secret"));
+		).resolves.toEqual(credential("app", "login-secret"));
 		expect(controller.getModels().map((model) => model.id)).toEqual(["model-a", "model-b"]);
 		expect(network).toHaveBeenCalledOnce();
 		expect(new Headers(network.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer login-secret");
@@ -191,7 +202,7 @@ describe("native Actualyze provider auth", () => {
 		const network = vi.fn<typeof fetch>();
 		const controller = createActualyzeProvider({
 			fetch: network,
-			target: () => " customer ",
+			target: () => " app ",
 		});
 		const interaction = keyInteraction("secret");
 		const login = controller.provider.auth.apiKey?.login?.(interaction);
@@ -219,10 +230,12 @@ describe("native Actualyze provider auth", () => {
 
 describe("Actualyze target selection", () => {
 	describe("when resolving ambient auth", () => {
+		// The flag replaces the variable outright, so an invalid variable under
+		// a valid flag is never read.
 		it.each([
-			{ flag: "", env: "team", expected: "team" },
-			{ flag: "flagged", env: "team", expected: "flagged" },
-		])("selects $expected for flag $flag and ACTUALYZE_TARGET $env", async ({ flag, env, expected }) => {
+			{ flag: "", env: "app" },
+			{ flag: "App", env: "not a label" },
+		])("selects app for flag $flag and ACTUALYZE_TARGET $env", async ({ flag, env }) => {
 			const { provider } = createActualyzeProvider({ target: () => flag });
 			const ctx = authContext({
 				ACTUALYZE_TARGET: env,
@@ -230,11 +243,8 @@ describe("Actualyze target selection", () => {
 			});
 			const signal = new AbortController().signal;
 			await expect(provider.auth.apiKey?.resolve({ ctx, signal })).resolves.toEqual({
-				auth: {
-					apiKey: "ambient-key",
-					baseUrl: `https://${expected}.actualyze.ai/openai/v1`,
-				},
-				env: { ACTUALYZE_TARGET: expected },
+				auth: { apiKey: "ambient-key", baseUrl: appBaseUrl },
+				env: { ACTUALYZE_TARGET: "app" },
 				source: "ACTUALYZE_API_KEY",
 			});
 			await expect(provider.auth.apiKey?.check?.({ ctx, signal })).resolves.toEqual({
@@ -246,9 +256,29 @@ describe("Actualyze target selection", () => {
 		it.each([
 			{ flag: undefined, env: undefined },
 			{ flag: "", env: "" },
+		])("sends an ACTUALYZE_API_KEY to production for flag $flag and ACTUALYZE_TARGET $env", async ({ flag, env }) => {
+			const { provider } = createActualyzeProvider({ target: () => flag, url: () => flag });
+			const ctx = authContext({
+				ACTUALYZE_TARGET: env,
+				ACTUALYZE_URL: env,
+				ACTUALYZE_API_KEY: "ambient-key",
+			});
+			const signal = new AbortController().signal;
+			await expect(provider.auth.apiKey?.resolve({ ctx, signal })).resolves.toEqual({
+				auth: { apiKey: "ambient-key", baseUrl: appBaseUrl },
+				env: { ACTUALYZE_TARGET: "app" },
+				source: "ACTUALYZE_API_KEY",
+			});
+			await expect(provider.auth.apiKey?.check?.({ ctx, signal })).resolves.toEqual({
+				type: "api_key",
+				source: "ACTUALYZE_API_KEY",
+			});
+		});
+
+		it.each([
 			{ flag: undefined, env: "-" },
-			{ flag: "-", env: "team" },
-		])("names no endpoint for flag $flag and ACTUALYZE_TARGET $env without a base URL", async ({ flag, env }) => {
+			{ flag: "-", env: "app" },
+		])("names no endpoint for flag $flag and ACTUALYZE_TARGET $env with nothing else", async ({ flag, env }) => {
 			const { provider } = createActualyzeProvider({ target: () => flag });
 			const ctx = authContext({
 				ACTUALYZE_TARGET: env,
@@ -298,8 +328,8 @@ describe("Actualyze target selection", () => {
 		});
 
 		it.each([
-			{ flag: undefined, env: "team", baseUrl: "https://actualyze.example.com/openai/v1" },
-			{ flag: "staging", env: undefined, baseUrl: "https://app.actualyze.ai/openai/v1" },
+			{ flag: undefined, env: "app", baseUrl: otherBaseUrl },
+			{ flag: "app", env: undefined, baseUrl: otherBaseUrl },
 			{ flag: undefined, env: "app", baseUrl: "http://actualyze.example.com/openai/v1" },
 		])(
 			"declines flag $flag and ACTUALYZE_TARGET $env with ACTUALYZE_OPENAI_BASE_URL $baseUrl",
@@ -317,24 +347,35 @@ describe("Actualyze target selection", () => {
 		);
 
 		it("keeps a stored base URL over the ambient endpoint and key", async () => {
-			const { provider } = createActualyzeProvider({ target: () => "flagged" });
+			const { provider } = createActualyzeProvider({ url: () => "http://127.0.0.1:8080" });
 			await expect(
 				provider.auth.apiKey?.resolve({
 					ctx: authContext({
-						ACTUALYZE_TARGET: "team",
+						ACTUALYZE_TARGET: "app",
 						ACTUALYZE_OPENAI_BASE_URL: "https://other.example/openai/v1",
 						ACTUALYZE_API_KEY: "ambient-key",
 					}),
-					credential: {
-						type: "api_key",
-						key: "stored-key",
-						env: { ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
-					},
+					credential: serverCredential("stored-key"),
 					signal: new AbortController().signal,
 				}),
 			).resolves.toEqual({
-				auth: { apiKey: "stored-key", baseUrl: "https://actualyze.example.com/openai/v1" },
-				env: { ACTUALYZE_OPENAI_BASE_URL: "https://actualyze.example.com/openai/v1" },
+				auth: { apiKey: "stored-key", baseUrl: otherBaseUrl },
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+				source: "stored credential",
+			});
+		});
+
+		it("reads a server address saved in a credential's ACTUALYZE_URL", async () => {
+			const { provider } = createActualyzeProvider();
+			await expect(
+				provider.auth.apiKey?.resolve({
+					ctx: authContext({ ACTUALYZE_API_KEY: "ambient-key" }),
+					credential: { type: "api_key", key: "stored-key", env: { ACTUALYZE_URL: "Actualyze.Example.com" } },
+					signal: new AbortController().signal,
+				}),
+			).resolves.toEqual({
+				auth: { apiKey: "stored-key", baseUrl: otherBaseUrl },
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
 				source: "stored credential",
 			});
 		});
@@ -354,15 +395,65 @@ describe("Actualyze target selection", () => {
 			).resolves.toBeUndefined();
 		});
 
-		it("does not choose production for a stored key that names no endpoint", async () => {
+		it.each<{ case: string; env: Record<string, string>; baseUrl: string; savedEnv: Record<string, string> }>([
+			{ case: "nothing", env: {}, baseUrl: appBaseUrl, savedEnv: { ACTUALYZE_TARGET: "app" } },
+			{
+				case: "ACTUALYZE_URL",
+				env: { ACTUALYZE_URL: otherServer },
+				baseUrl: otherBaseUrl,
+				savedEnv: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+			},
+		])("sends a stored key that names no endpoint where $case names", async ({ env, baseUrl, savedEnv }) => {
 			const { provider } = createActualyzeProvider();
-			await expect(
-				provider.auth.apiKey?.resolve({
-					ctx: authContext({}),
-					credential: { type: "api_key", key: "inline-key" },
-					signal: new AbortController().signal,
-				}),
-			).resolves.toBeUndefined();
+			const ctx = authContext(env);
+			const stored: ApiKeyCredential = { type: "api_key", key: "inline-key" };
+			const signal = new AbortController().signal;
+			await expect(provider.auth.apiKey?.resolve({ ctx, credential: stored, signal })).resolves.toEqual({
+				auth: { apiKey: "inline-key", baseUrl },
+				env: savedEnv,
+				source: "stored credential",
+			});
+		});
+
+		describe("with a stored credential that names only the - target", () => {
+			const stored: ApiKeyCredential = { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "-" } };
+
+			it("names no endpoint when nothing ambient names one", async () => {
+				const { provider } = createActualyzeProvider();
+				const ctx = authContext({});
+				const signal = new AbortController().signal;
+				await expect(provider.auth.apiKey?.resolve({ ctx, credential: stored, signal })).resolves.toBeUndefined();
+				await expect(provider.auth.apiKey?.check?.({ ctx, credential: stored, signal })).resolves.toBeUndefined();
+			});
+
+			it.each([
+				{ case: "ACTUALYZE_URL", env: { ACTUALYZE_URL: otherServer }, flag: undefined },
+				{ case: "the selected server", env: {}, flag: otherServer },
+			])("sends its key to the server $case names", async ({ env, flag }) => {
+				const { provider } = createActualyzeProvider({ url: () => flag });
+				await expect(
+					provider.auth.apiKey?.resolve({
+						ctx: authContext(env),
+						credential: stored,
+						signal: new AbortController().signal,
+					}),
+				).resolves.toMatchObject({ auth: { apiKey: "stored-key", baseUrl: otherBaseUrl } });
+			});
+		});
+
+		it.each<{ case: string; env: Record<string, string> }>([
+			{ case: "an invalid ACTUALYZE_URL", env: { ACTUALYZE_URL: "http://actualyze.example.com" } },
+			{
+				case: "ACTUALYZE_URL and ACTUALYZE_TARGET naming different endpoints",
+				env: { ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "app" },
+			},
+		])("reports a stored key that names no endpoint as unavailable under $case", async ({ env }) => {
+			const { provider } = createActualyzeProvider();
+			const ctx = authContext(env);
+			const stored: ApiKeyCredential = { type: "api_key", key: "inline-key" };
+			const signal = new AbortController().signal;
+			await expect(provider.auth.apiKey?.resolve({ ctx, credential: stored, signal })).resolves.toBeUndefined();
+			await expect(provider.auth.apiKey?.check?.({ ctx, credential: stored, signal })).resolves.toBeUndefined();
 		});
 
 		it("reports an invalid selected target as unavailable even when ACTUALYZE_TARGET is valid", async () => {
@@ -370,7 +461,7 @@ describe("Actualyze target selection", () => {
 				target: () => "evil.example",
 			});
 			const ctx = authContext({
-				ACTUALYZE_TARGET: "team",
+				ACTUALYZE_TARGET: "app",
 				ACTUALYZE_API_KEY: "ambient-key",
 			});
 			const signal = new AbortController().signal;
@@ -378,16 +469,118 @@ describe("Actualyze target selection", () => {
 			await expect(provider.auth.apiKey?.check?.({ ctx, signal })).resolves.toBeUndefined();
 		});
 
-		it("reads the selected target on every resolution, not at construction", async () => {
+		it("reads the selected server on every resolution, not at construction", async () => {
 			let flag: string | undefined;
-			const { provider } = createActualyzeProvider({ target: () => flag });
-			flag = "late";
+			const { provider } = createActualyzeProvider({ url: () => flag });
+			flag = otherServer;
 			await expect(
 				provider.auth.apiKey?.resolve({
 					ctx: authContext({ ACTUALYZE_API_KEY: "ambient-key" }),
 					signal: new AbortController().signal,
 				}),
-			).resolves.toMatchObject({ env: { ACTUALYZE_TARGET: "late" } });
+			).resolves.toMatchObject({ env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl } });
+		});
+	});
+
+	describe("when a server address names the endpoint", () => {
+		async function resolveWith(
+			env: Record<string, string>,
+			url?: string,
+		): Promise<{ resolved: unknown; checked: unknown }> {
+			const { provider } = createActualyzeProvider({ url: () => url });
+			const ctx = authContext({ ACTUALYZE_API_KEY: "ambient-key", ...env });
+			const signal = new AbortController().signal;
+			return {
+				resolved: await provider.auth.apiKey?.resolve({ ctx, signal }),
+				checked: await provider.auth.apiKey?.check?.({ ctx, signal }),
+			};
+		}
+
+		it("sends the key to the server ACTUALYZE_URL names, saved as its base URL", async () => {
+			const { resolved, checked } = await resolveWith({ ACTUALYZE_URL: " Actualyze.Example.com:443 " });
+			expect(resolved).toEqual({
+				auth: { apiKey: "ambient-key", baseUrl: otherBaseUrl },
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+				source: "ACTUALYZE_API_KEY",
+			});
+			expect(checked).toEqual({ type: "api_key", source: "ACTUALYZE_API_KEY" });
+		});
+
+		it.each([
+			{ case: "replaces a different ACTUALYZE_URL", env: { ACTUALYZE_URL: "http://127.0.0.1:8080" } },
+			{ case: "replaces an invalid ACTUALYZE_URL", env: { ACTUALYZE_URL: "ftp://actualyze.example.com" } },
+		])("uses the selected server when it $case", async ({ env }) => {
+			const { resolved } = await resolveWith(env, otherServer);
+			expect(resolved).toMatchObject({ auth: { baseUrl: otherBaseUrl } });
+		});
+
+		it("falls through an empty selected server to ACTUALYZE_URL", async () => {
+			const { resolved } = await resolveWith({ ACTUALYZE_URL: "http://127.0.0.1:8080" }, "");
+			expect(resolved).toMatchObject({ auth: { baseUrl: "http://127.0.0.1:8080/openai/v1" } });
+		});
+
+		it.each<{ case: string; env: Record<string, string>; url?: string; baseUrl: string }>([
+			{
+				case: "ACTUALYZE_URL and ACTUALYZE_TARGET",
+				env: { ACTUALYZE_URL: "app.actualyze.ai", ACTUALYZE_TARGET: "app" },
+				baseUrl: appBaseUrl,
+			},
+			{
+				case: "ACTUALYZE_URL and ACTUALYZE_OPENAI_BASE_URL",
+				env: { ACTUALYZE_URL: otherServer, ACTUALYZE_OPENAI_BASE_URL: `${otherBaseUrl}/` },
+				baseUrl: otherBaseUrl,
+			},
+			{
+				case: "the selected server and ACTUALYZE_OPENAI_BASE_URL",
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+				url: otherServer,
+				baseUrl: otherBaseUrl,
+			},
+			{
+				case: "ACTUALYZE_URL and the - target",
+				env: { ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "-" },
+				baseUrl: otherBaseUrl,
+			},
+		])("accepts $case naming the same endpoint", async ({ env, url, baseUrl }) => {
+			const { resolved } = await resolveWith(env, url);
+			expect(resolved).toMatchObject({ auth: { apiKey: "ambient-key", baseUrl } });
+		});
+
+		it.each<{ case: string; env: Record<string, string>; url?: string }>([
+			{ case: "ACTUALYZE_URL and ACTUALYZE_TARGET", env: { ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "app" } },
+			{
+				case: "ACTUALYZE_URL and ACTUALYZE_OPENAI_BASE_URL",
+				env: { ACTUALYZE_URL: "http://127.0.0.1:8080", ACTUALYZE_OPENAI_BASE_URL: "http://127.0.0.1:9090/openai/v1" },
+			},
+			{ case: "the selected server and ACTUALYZE_TARGET", env: { ACTUALYZE_TARGET: "app" }, url: otherServer },
+			{
+				case: "the selected server and ACTUALYZE_OPENAI_BASE_URL",
+				env: { ACTUALYZE_OPENAI_BASE_URL: appBaseUrl },
+				url: otherServer,
+			},
+		])("reports $case naming different endpoints as unavailable", async ({ env, url }) => {
+			const { resolved, checked } = await resolveWith(env, url);
+			expect(resolved).toBeUndefined();
+			expect(checked).toBeUndefined();
+		});
+
+		it.each([
+			"http://actualyze.example.com",
+			"https://actualyze.example.com/openai/v1",
+			"https://actualyze.example.com?",
+		])("reports an invalid ACTUALYZE_URL %j as unavailable instead of choosing production", async (value) => {
+			const { resolved, checked } = await resolveWith({ ACTUALYZE_URL: value });
+			expect(resolved).toBeUndefined();
+			expect(checked).toBeUndefined();
+		});
+
+		it("reports an invalid selected server as unavailable even when ACTUALYZE_URL is valid", async () => {
+			const { resolved, checked } = await resolveWith(
+				{ ACTUALYZE_URL: otherServer },
+				"https://user@actualyze.example.com",
+			);
+			expect(resolved).toBeUndefined();
+			expect(checked).toBeUndefined();
 		});
 	});
 
@@ -408,23 +601,58 @@ describe("Actualyze target selection", () => {
 			expect(requestedHost(network.mock.calls[0])).toBe("app.actualyze.ai");
 		});
 
-		it("logs in to the selected target over ACTUALYZE_TARGET", async () => {
-			vi.stubEnv("ACTUALYZE_TARGET", "team");
+		it("logs in to the selected target over ACTUALYZE_TARGET and saves its label", async () => {
+			vi.stubEnv("ACTUALYZE_TARGET", "not a label");
 			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 			const controller = createActualyzeProvider({
 				fetch: network,
-				target: () => "Flagged",
+				target: () => "App",
 			});
 			const interaction = keyInteraction("flag-key");
 			await expect(controller.provider.auth.apiKey?.login?.(interaction)).resolves.toEqual(
-				credential("flagged", "flag-key"),
+				credential("app", "flag-key"),
 			);
 			expect(interaction.prompt).toHaveBeenCalledWith(
 				expect.objectContaining({
-					message: "Actualyze API key for flagged.actualyze.ai",
+					message: "Actualyze API key for app.actualyze.ai",
 				}),
 			);
-			expect(requestedHost(network.mock.calls[0])).toBe("flagged.actualyze.ai");
+			expect(requestedHost(network.mock.calls[0])).toBe("app.actualyze.ai");
+		});
+
+		it("logs in to the selected server over ACTUALYZE_URL and saves its base URL", async () => {
+			vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:8080");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({
+				fetch: network,
+				url: () => "Actualyze.Example.com",
+			});
+			const interaction = keyInteraction("flag-key");
+			await expect(controller.provider.auth.apiKey?.login?.(interaction)).resolves.toEqual(
+				serverCredential("flag-key"),
+			);
+			expect(interaction.prompt).toHaveBeenCalledWith({
+				type: "secret",
+				message: "Actualyze API key for actualyze.example.com",
+			});
+			expect(String(network.mock.calls[0]?.[0])).toBe(`${otherBaseUrl}/models`);
+		});
+
+		it("logs in to the server ACTUALYZE_URL names and saves its base URL", async () => {
+			vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:8080");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			const interaction = keyInteraction("local-key");
+			await expect(controller.provider.auth.apiKey?.login?.(interaction)).resolves.toEqual({
+				type: "api_key",
+				key: "local-key",
+				env: { ACTUALYZE_OPENAI_BASE_URL: "http://127.0.0.1:8080/openai/v1" },
+			});
+			expect(interaction.prompt).toHaveBeenCalledWith({
+				type: "secret",
+				message: "Actualyze API key for http://127.0.0.1:8080",
+			});
+			expect(String(network.mock.calls[0]?.[0])).toBe("http://127.0.0.1:8080/openai/v1/models");
 		});
 
 		it("rejects an invalid ACTUALYZE_TARGET before prompting", async () => {
@@ -460,22 +688,24 @@ describe("Actualyze target selection", () => {
 			]);
 		});
 
-		it.each([
-			{ target: "-", baseUrl: undefined, message: /selects no endpoint/u },
-			{ target: "team", baseUrl: "https://actualyze.example.com/openai/v1", message: /different endpoints/u },
-		])(
-			"rejects ACTUALYZE_TARGET $target with ACTUALYZE_OPENAI_BASE_URL $baseUrl before prompting",
-			async ({ target, baseUrl, message }) => {
-				vi.stubEnv("ACTUALYZE_TARGET", target);
-				if (baseUrl) vi.stubEnv("ACTUALYZE_OPENAI_BASE_URL", baseUrl);
-				const network = vi.fn<typeof fetch>();
-				const controller = createActualyzeProvider({ fetch: network });
-				const interaction = keyInteraction("secret");
-				await expect(controller.provider.auth.apiKey?.login?.(interaction)).rejects.toThrow(message);
-				expect(interaction.prompt).not.toHaveBeenCalled();
-				expect(network).not.toHaveBeenCalled();
-			},
-		);
+		it.each<{ env: Record<string, string>; url?: string; message: RegExp }>([
+			{ env: { ACTUALYZE_TARGET: "-" }, message: /selects no endpoint/u },
+			{ env: { ACTUALYZE_TARGET: "app", ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl }, message: /different endpoints/u },
+			{ env: { ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "app" }, message: /different endpoints/u },
+			{ env: { ACTUALYZE_TARGET: "app" }, url: otherServer, message: /different endpoints/u },
+			{ env: { ACTUALYZE_URL: "http://actualyze.example.com" }, message: /must use https/u },
+			{ env: { ACTUALYZE_URL: `${otherServer}/openai/v1` }, message: /only a scheme, host, and port/u },
+		])("rejects $env with the selected server $url before prompting", async ({ env, url, message }) => {
+			for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+			const network = vi.fn<typeof fetch>();
+			const controller = createActualyzeProvider({ fetch: network, url: () => url });
+			const interaction = keyInteraction("secret");
+			const login = controller.provider.auth.apiKey?.login?.(interaction);
+			await expect(login).rejects.toBeInstanceOf(ActualyzeConfigurationError);
+			await expect(login).rejects.toThrow(message);
+			expect(interaction.prompt).not.toHaveBeenCalled();
+			expect(network).not.toHaveBeenCalled();
+		});
 	});
 
 	describe("when refreshing models", () => {
@@ -484,22 +714,46 @@ describe("Actualyze target selection", () => {
 			return true;
 		};
 
-		it("sends nothing and leaves the stored catalog alone for an ACTUALYZE_API_KEY-only environment", async () => {
+		it("restores production's cached catalog without network for an ACTUALYZE_API_KEY-only environment", async () => {
 			vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
 			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 			const controller = createActualyzeProvider({ fetch: network });
-			const [cached] = parseCatalog({ data: [modelEntry("prod-cached")] }, "https://app.actualyze.ai/openai/v1");
-			const publish = vi.fn(publishAll);
+			const [cached] = parseCatalog({ data: [modelEntry("prod-cached")] }, appBaseUrl);
 			await controller.provider.refreshModels?.(
 				refreshContext({
 					credential: undefined,
-					allowNetwork: true,
+					allowNetwork: false,
 					stored: { models: [cached] },
-					publish,
+					publish: publishAll,
 				}),
 			);
 			expect(network).not.toHaveBeenCalled();
-			expect(publish).not.toHaveBeenCalled();
+			expect(controller.getModels().map((model) => model.id)).toEqual(["prod-cached"]);
+		});
+
+		it("fetches from production with the ambient key for an ACTUALYZE_API_KEY-only environment", async () => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await controller.provider.refreshModels?.(refreshContext({ credential: undefined, publish: publishAll }));
+			expect(String(network.mock.calls[0]?.[0])).toBe(`${appBaseUrl}/models`);
+			expect(new Headers(network.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer ambient-key");
+		});
+
+		it.each<Record<string, string>>([
+			{ ACTUALYZE_TARGET: "-" },
+			{ ACTUALYZE_URL: "http://actualyze.example.com" },
+			{ ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "app" },
+		])("sends nothing and installs nothing for the ambient key with %j", async (env) => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
+			for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			const [cached] = parseCatalog({ data: [modelEntry("prod-cached")] }, appBaseUrl);
+			await controller.provider.refreshModels?.(
+				refreshContext({ credential: undefined, stored: { models: [cached] }, publish: vi.fn(publishAll) }),
+			);
+			expect(network).not.toHaveBeenCalled();
 			expect(controller.getModels()).toEqual([]);
 		});
 
@@ -517,45 +771,68 @@ describe("Actualyze target selection", () => {
 			]);
 		});
 
-		it("fetches from the selected target over ACTUALYZE_TARGET", async () => {
-			vi.stubEnv("ACTUALYZE_TARGET", "team");
+		it("fetches from the selected server over ACTUALYZE_URL", async () => {
+			vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:8080");
 			vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
 			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 			const controller = createActualyzeProvider({
 				fetch: network,
-				target: () => "flagged",
+				url: () => otherServer,
 			});
 			await controller.provider.refreshModels?.(refreshContext({ credential: undefined, publish: publishAll }));
-			expect(requestedHost(network.mock.calls[0])).toBe("flagged.actualyze.ai");
-			expect(controller.getModels().map((model) => model.baseUrl)).toEqual([
-				"https://flagged.actualyze.ai/openai/v1",
-				"https://flagged.actualyze.ai/openai/v1",
-			]);
+			expect(requestedHost(network.mock.calls[0])).toBe("actualyze.example.com");
+			expect(controller.getModels().map((model) => model.baseUrl)).toEqual([otherBaseUrl, otherBaseUrl]);
 		});
 
-		it("keeps a stored credential's target over the selected target", async () => {
+		it("keeps a stored credential's target over the selected server", async () => {
 			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 			const controller = createActualyzeProvider({
 				fetch: network,
-				target: () => "flagged",
+				url: () => otherServer,
 			});
 			await controller.provider.refreshModels?.(
 				refreshContext({
-					credential: credential("stored", "stored-key"),
+					credential: credential("app", "stored-key"),
 					publish: publishAll,
 				}),
 			);
-			expect(requestedHost(network.mock.calls[0])).toBe("stored.actualyze.ai");
+			expect(requestedHost(network.mock.calls[0])).toBe("app.actualyze.ai");
 		});
 	});
 });
 
 describe("priming the catalog from the environment", () => {
-	it("sends nothing when the environment names a key but no endpoint", async () => {
+	it("fetches from production when the environment names a key but no endpoint", async () => {
 		vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
 		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
 		const controller = createActualyzeProvider({ fetch: network });
-		await expect(controller.primeCatalog()).resolves.toBe(false);
+		await expect(controller.primeCatalog()).resolves.toBe(true);
+		expect(String(network.mock.calls[0]?.[0])).toBe(`${appBaseUrl}/models`);
+		expect(controller.getModels().map((model) => model.baseUrl)).toEqual([appBaseUrl, appBaseUrl]);
+	});
+
+	it.each([
+		{ case: "ACTUALYZE_URL", env: { ACTUALYZE_URL: otherServer }, url: undefined },
+		{ case: "the selected server", env: { ACTUALYZE_URL: "http://127.0.0.1:8080" }, url: otherServer },
+	])("fetches from the server $case names", async ({ env, url }) => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
+		for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, url: () => url });
+		await expect(controller.primeCatalog()).resolves.toBe(true);
+		expect(String(network.mock.calls[0]?.[0])).toBe(`${otherBaseUrl}/models`);
+	});
+
+	it.each<Record<string, string>>([
+		{ ACTUALYZE_TARGET: "-" },
+		{ ACTUALYZE_URL: "http://actualyze.example.com" },
+		{ ACTUALYZE_URL: otherServer, ACTUALYZE_OPENAI_BASE_URL: appBaseUrl },
+	])("sends nothing when the environment names a key with %j", async (env) => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "run-key");
+		for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network });
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(false);
 		expect(network).not.toHaveBeenCalled();
 		expect(controller.getModels()).toEqual([]);
 	});
@@ -621,10 +898,10 @@ describe("priming the catalog from pi's stored credential", () => {
 		);
 	}
 
-	const ambientBaseUrl = "https://flagged.actualyze.ai/openai/v1";
+	const ambientBaseUrl = otherBaseUrl;
 
 	/**
-	 * A provider whose environment and selected target together name a usable
+	 * A provider whose environment and selected server together name a usable
 	 * key and endpoint of their own. They never fill in a field the credential
 	 * lacks; a named model's run may only use them as a whole instead of it.
 	 */
@@ -634,14 +911,19 @@ describe("priming the catalog from pi's stored credential", () => {
 		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
 		vi.stubEnv("ACTUALYZE_OPENAI_BASE_URL", ambientBaseUrl);
 		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
-		return { ...createActualyzeProvider({ fetch: network, target: () => "flagged" }), network };
+		return { ...createActualyzeProvider({ fetch: network, url: () => otherServer }), network };
 	}
 
 	const complete: Array<{ form: string; env: Record<string, string>; baseUrl: string }> = [
 		{
 			form: "a target label",
-			env: { ACTUALYZE_TARGET: "stored" },
-			baseUrl: "https://stored.actualyze.ai/openai/v1",
+			env: { ACTUALYZE_TARGET: "app" },
+			baseUrl: appBaseUrl,
+		},
+		{
+			form: "a server address",
+			env: { ACTUALYZE_URL: "http://127.0.0.1:8080" },
+			baseUrl: loopback,
 		},
 		{
 			form: "a base URL with the - target",
@@ -692,13 +974,17 @@ describe("priming the catalog from pi's stored credential", () => {
 			credential: {
 				type: "api_key",
 				key: "stored-key",
-				env: { ACTUALYZE_TARGET: "stored", ACTUALYZE_OPENAI_BASE_URL: loopback },
+				env: { ACTUALYZE_TARGET: "app", ACTUALYZE_OPENAI_BASE_URL: loopback },
 			},
 		},
-		{ case: "has an empty key", credential: { type: "api_key", key: "", env: { ACTUALYZE_TARGET: "stored" } } },
+		{
+			case: "names an invalid server address",
+			credential: { type: "api_key", key: "stored-key", env: { ACTUALYZE_URL: "https://actualyze.example.com/x" } },
+		},
+		{ case: "has an empty key", credential: { type: "api_key", key: "", env: { ACTUALYZE_TARGET: "app" } } },
 		{
 			case: "has a key that is not one visible-ASCII token",
-			credential: { type: "api_key", key: "stored key", env: { ACTUALYZE_TARGET: "stored" } },
+			credential: { type: "api_key", key: "stored key", env: { ACTUALYZE_TARGET: "app" } },
 		},
 	];
 
@@ -725,15 +1011,15 @@ describe("priming the catalog from pi's stored credential", () => {
 	// The credential holds a usable key, so these show that it never fills in
 	// the key an environment-named endpoint lacks.
 	it.each([
-		{ case: "an endpoint but no key", env: { ACTUALYZE_OPENAI_BASE_URL: ambientBaseUrl }, target: undefined },
-		{ case: "a selected target but no key", env: {}, target: "flagged" },
-		{ case: "a key but no endpoint", env: { ACTUALYZE_API_KEY: "env-key" }, target: undefined },
+		{ case: "an endpoint but no key", env: { ACTUALYZE_OPENAI_BASE_URL: ambientBaseUrl }, url: undefined },
+		{ case: "a selected server but no key", env: {}, url: otherServer },
+		{ case: "nothing", env: {}, url: undefined },
 	])(
 		"sends nothing for a named model when the credential names no endpoint and the environment names $case",
-		async ({ env, target }) => {
+		async ({ env, url }) => {
 			for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
 			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
-			const controller = createActualyzeProvider({ fetch: network, target: () => target });
+			const controller = createActualyzeProvider({ fetch: network, url: () => url });
 			await expect(
 				controller.primeCatalog({ credential: { type: "api_key", key: "stored-key" }, modelId: "model-a" }),
 			).resolves.toBe(false);
@@ -741,6 +1027,92 @@ describe("priming the catalog from pi's stored credential", () => {
 			expect(controller.getModels()).toEqual([]);
 		},
 	);
+
+	// The default endpoint never applies to the credential's own key here:
+	// only the environment's key goes to it.
+	it("fetches with the environment's key from production for a named model when the credential names no endpoint and the environment names only a key", async () => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network });
+		await expect(
+			controller.primeCatalog({ credential: { type: "api_key", key: "stored-key" }, modelId: "model-a" }),
+		).resolves.toBe(true);
+		expect(sent(network)).toEqual([`${appBaseUrl}/models Bearer env-key`]);
+	});
+
+	it("sends nothing without a named model when the credential names no endpoint and the environment names nothing", async () => {
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network });
+		await expect(controller.primeCatalog({ credential: { type: "api_key", key: "stored-key" } })).resolves.toBe(false);
+		expect(network).not.toHaveBeenCalled();
+	});
+
+	describe("when the stored entry holds server settings", () => {
+		it.each<{ case: string; options: { credential?: ApiKeyCredential; storedNamesServer?: boolean } }>([
+			{ case: "storedNamesServer is true and there is no credential", options: { storedNamesServer: true } },
+			{
+				case: "the credential's unusable key comes with a valid server",
+				options: { credential: { type: "api_key", key: "bad key", env: { ACTUALYZE_TARGET: "app" } } },
+			},
+			{
+				case: "the credential names contradictory servers",
+				options: {
+					credential: {
+						type: "api_key",
+						key: "stored-key",
+						env: { ACTUALYZE_TARGET: "app", ACTUALYZE_OPENAI_BASE_URL: loopback },
+					},
+				},
+			},
+		])("sends nothing for a named model with only ACTUALYZE_API_KEY when $case", async ({ options }) => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await expect(controller.primeCatalog({ ...options, modelId: "model-a" })).resolves.toBe(false);
+			expect(network).not.toHaveBeenCalled();
+		});
+
+		it("still fetches with the environment's key from an ambient server when storedNamesServer is true", async () => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			vi.stubEnv("ACTUALYZE_URL", otherServer);
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await expect(controller.primeCatalog({ storedNamesServer: true, modelId: "model-a" })).resolves.toBe(true);
+			expect(sent(network)).toEqual([`${otherBaseUrl}/models Bearer env-key`]);
+		});
+
+		it("fetches with the environment's key from production when storedNamesServer is false", async () => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await expect(controller.primeCatalog({ storedNamesServer: false, modelId: "model-a" })).resolves.toBe(true);
+			expect(sent(network)).toEqual([`${appBaseUrl}/models Bearer env-key`]);
+		});
+	});
+
+	describe("when the credential names only the - target", () => {
+		const dash: ApiKeyCredential = { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "-" } };
+
+		it("sends nothing for a named model when the environment names only a key", async () => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await expect(controller.primeCatalog({ credential: dash, modelId: "model-a" })).resolves.toBe(false);
+			expect(network).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			{ case: "ACTUALYZE_URL", env: { ACTUALYZE_URL: otherServer }, url: undefined },
+			{ case: "the selected server", env: {}, url: otherServer },
+		])("fetches with the environment's key from the server $case names for a named model", async ({ env, url }) => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network, url: () => url });
+			await expect(controller.primeCatalog({ credential: dash, modelId: "model-a" })).resolves.toBe(true);
+			expect(sent(network)).toEqual([`${otherBaseUrl}/models Bearer env-key`]);
+		});
+	});
 
 	describe("with pi's cached catalog", () => {
 		const stored: ApiKeyCredential = {
@@ -752,7 +1124,6 @@ describe("priming the catalog from pi's stored credential", () => {
 		// The environment names this endpoint, so with a credential that names
 		// its own, only the credential's endpoint decides whether the cache is
 		// restorable.
-		const appBaseUrl = "https://app.actualyze.ai/openai/v1";
 		const [ambientA] = parseCatalog({ data: [modelEntry("model-a")] }, appBaseUrl);
 
 		it.each([
@@ -801,7 +1172,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const matching = {
 			...modelEntry("cached"),
 		};
-		const [cachedModel] = parseCatalog({ data: [matching] }, "https://customer.actualyze.ai/openai/v1");
+		const [cachedModel] = parseCatalog({ data: [matching] }, appBaseUrl);
 		const publications: ModelsPublication[] = [];
 		await controller.provider.refreshModels?.(
 			refreshContext({
@@ -825,7 +1196,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			name: "stale",
 			api: "openai-completions",
 			provider: "actualyze",
-			baseUrl: "https://old.actualyze.ai/openai/v1",
+			baseUrl: otherBaseUrl,
 			reasoning: false,
 			input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -849,7 +1220,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 
 	it("deletes a same-target cache that holds a non-chat model entry", async () => {
 		const controller = createActualyzeProvider();
-		const [chat] = parseCatalog({ data: [modelEntry("chat")] }, "https://customer.actualyze.ai/openai/v1");
+		const [chat] = parseCatalog({ data: [modelEntry("chat")] }, appBaseUrl);
 		// The image API is an open string, so only the model type tells this
 		// entry apart from a restorable chat model.
 		const image = {
@@ -858,7 +1229,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			name: "image",
 			api: "openai-completions",
 			provider: "actualyze",
-			baseUrl: "https://customer.actualyze.ai/openai/v1",
+			baseUrl: appBaseUrl,
 			input: ["text"],
 			output: ["image"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -878,15 +1249,15 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		expect(publish).toHaveBeenCalledWith(expect.objectContaining({ persist: null }));
 	});
 
-	it("restores a persisted matching-target catalog for ambient-env-only credentials without network", async () => {
-		vi.stubEnv("ACTUALYZE_TARGET", "ambient");
+	it("restores a persisted matching-server catalog for ambient-env-only credentials without network", async () => {
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
 		const controller = createActualyzeProvider({
 			fetch: async () => {
 				throw new Error("cache-only refresh must not use the network");
 			},
 		});
-		const [cached] = parseCatalog({ data: [modelEntry("ambient-cached")] }, "https://ambient.actualyze.ai/openai/v1");
+		const [cached] = parseCatalog({ data: [modelEntry("ambient-cached")] }, otherBaseUrl);
 		const publications: ModelsPublication[] = [];
 		await controller.provider.refreshModels?.(
 			refreshContext({
@@ -904,21 +1275,18 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		expect(publications[0]?.persist).toBeUndefined();
 	});
 
-	it("restores the matching cache for a stored target with an ambient key", async () => {
+	it("restores the matching cache for a stored endpoint with an ambient key", async () => {
 		vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
 		const controller = createActualyzeProvider({
 			fetch: async () => {
 				throw new Error("cache-only refresh must not use the network");
 			},
 		});
-		const [cached] = parseCatalog(
-			{ data: [modelEntry("stored-target-model")] },
-			"https://mixed.actualyze.ai/openai/v1",
-		);
+		const [cached] = parseCatalog({ data: [modelEntry("stored-target-model")] }, otherBaseUrl);
 		const publications: ModelsPublication[] = [];
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: { type: "api_key", env: { ACTUALYZE_TARGET: "mixed" } },
+				credential: { type: "api_key", env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl } },
 				allowNetwork: false,
 				stored: { models: [cached] },
 				publish: async (publication) => {
@@ -932,32 +1300,104 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		expect(publications[0]?.persist).toBeUndefined();
 	});
 
+	describe("after a logout, when nothing resolves but resolve() saw a stored login", () => {
+		async function loggedOut(): Promise<{
+			controller: ReturnType<typeof createActualyzeProvider>;
+			network: ReturnType<typeof vi.fn<typeof fetch>>;
+		}> {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network });
+			await controller.provider.auth.apiKey?.resolve({
+				ctx: authContext({}),
+				credential: serverCredential("stored-key"),
+				signal: new AbortController().signal,
+			});
+			return { controller, network };
+		}
+
+		it("sends nothing on a network refresh", async () => {
+			const { controller, network } = await loggedOut();
+			const publish = vi.fn(async (publication: ModelsPublication) => {
+				publication.update?.();
+				return true;
+			});
+			await controller.provider.refreshModels?.(refreshContext({ credential: undefined, allowNetwork: true, publish }));
+			expect(network).not.toHaveBeenCalled();
+			expect(publish).not.toHaveBeenCalled();
+			expect(controller.getModels()).toEqual([]);
+		});
+
+		it("still restores a cached catalog for the last resolved endpoint without a request", async () => {
+			const { controller, network } = await loggedOut();
+			const cached = parseCatalog(catalogPayload, otherBaseUrl);
+			const publications: ModelsPublication[] = [];
+			await controller.provider.refreshModels?.(
+				refreshContext({
+					credential: undefined,
+					allowNetwork: true,
+					stored: { models: cached },
+					publish: async (publication) => {
+						publications.push(publication);
+						publication.update?.();
+						return true;
+					},
+				}),
+			);
+			expect(network).not.toHaveBeenCalled();
+			expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([
+				`model-a ${otherBaseUrl}`,
+				`model-b ${otherBaseUrl}`,
+			]);
+			expect(publications.map((publication) => publication.persist)).toEqual([undefined]);
+		});
+
+		it("deletes a cached catalog for another endpoint without a request", async () => {
+			const { controller, network } = await loggedOut();
+			const publish = vi.fn(async (publication: ModelsPublication) => {
+				publication.update?.();
+				return true;
+			});
+			await controller.provider.refreshModels?.(
+				refreshContext({
+					credential: undefined,
+					allowNetwork: true,
+					stored: { models: parseCatalog(catalogPayload, appBaseUrl) },
+					publish,
+				}),
+			);
+			expect(network).not.toHaveBeenCalled();
+			expect(publish).toHaveBeenCalledWith(expect.objectContaining({ persist: null }));
+			expect(controller.getModels()).toEqual([]);
+		});
+	});
+
 	it("prefers live ambient env over a stale last resolution after credential removal", async () => {
 		const network = vi.fn<typeof fetch>(async (input) => {
 			const url = new URL(input instanceof Request ? input.url : input);
 			return jsonResponse({
-				data: [modelEntry(url.hostname.startsWith("target-b.") ? "b-model" : "a-model")],
+				data: [modelEntry(url.hostname === "actualyze.example.com" ? "b-model" : "a-model")],
 			});
 		});
 		const controller = createActualyzeProvider({ fetch: network });
-		// Resolving a stored target-A credential seeds lastResolvedConfiguration at A.
+		// Resolving a stored production credential seeds lastResolvedConfiguration at production.
 		await controller.provider.auth.apiKey?.resolve({
 			ctx: authContext({}),
-			credential: credential("target-a", "a-key"),
+			credential: credential("app", "a-key"),
 			signal: new AbortController().signal,
 		});
 		const publish = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
 			return true;
 		});
-		await controller.provider.refreshModels?.(refreshContext({ credential: credential("target-a", "a-key"), publish }));
+		await controller.provider.refreshModels?.(refreshContext({ credential: credential("app", "a-key"), publish }));
 		expect(controller.getModels().map((model) => model.id)).toEqual(["a-model"]);
 
-		// Credential removed; ambient env now points at target B. The stale A
-		// resolution must not win: B's baseUrl governs the restore filter and refresh.
-		vi.stubEnv("ACTUALYZE_TARGET", "target-b");
+		// Credential removed; ambient env now points at the other server. The
+		// stale production resolution must not win: the other server's baseUrl
+		// governs the restore filter and refresh.
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		vi.stubEnv("ACTUALYZE_API_KEY", "b-key");
-		const [staleA] = parseCatalog({ data: [modelEntry("a-model")] }, "https://target-a.actualyze.ai/openai/v1");
+		const [staleA] = parseCatalog({ data: [modelEntry("a-model")] }, appBaseUrl);
 		const publications: ModelsPublication[] = [];
 		await controller.provider.refreshModels?.(
 			refreshContext({
@@ -973,22 +1413,18 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		expect(publications[0]?.persist).toBeNull();
 		expect(controller.getModels().map((model) => model.id)).toEqual(["b-model"]);
 		expect(publications.at(-1)?.persist?.models.map((model) => model.id)).toEqual(["b-model"]);
-		expect(
-			publications
-				.at(-1)
-				?.persist?.models.every((model) => model.baseUrl === "https://target-b.actualyze.ai/openai/v1"),
-		).toBe(true);
+		expect(publications.at(-1)?.persist?.models.every((model) => model.baseUrl === otherBaseUrl)).toBe(true);
 	});
 
-	it("does not restore a mismatched-target cache for ambient-env-only credentials", async () => {
-		vi.stubEnv("ACTUALYZE_TARGET", "ambient");
+	it("does not restore a mismatched-server cache for ambient-env-only credentials", async () => {
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
 		const controller = createActualyzeProvider({
 			fetch: async () => {
 				throw new Error("cache-only refresh must not use the network");
 			},
 		});
-		const [foreign] = parseCatalog({ data: [modelEntry("foreign")] }, "https://other.actualyze.ai/openai/v1");
+		const [foreign] = parseCatalog({ data: [modelEntry("foreign")] }, appBaseUrl);
 		const publish = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
 			return true;
@@ -1009,24 +1445,21 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const controller = createActualyzeProvider({
 			fetch: async () => jsonResponse({ data: [modelEntry("fresh-entitlement")] }),
 		});
-		vi.stubEnv("ACTUALYZE_TARGET", "customer");
+		vi.stubEnv("ACTUALYZE_TARGET", "app");
 		const answers = ["rotated-key"];
 		await controller.provider.auth.apiKey?.login?.({
 			signal: new AbortController().signal,
 			prompt: async () => answers.shift() ?? "",
 			notify: vi.fn(),
 		});
-		const [oldCachedModel] = parseCatalog(
-			{ data: [modelEntry("old-entitlement")] },
-			"https://customer.actualyze.ai/openai/v1",
-		);
+		const [oldCachedModel] = parseCatalog({ data: [modelEntry("old-entitlement")] }, appBaseUrl);
 		const publish = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
 			return true;
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("customer", "rotated-key"),
+				credential: credential("app", "rotated-key"),
 				allowNetwork: false,
 				stored: { models: [oldCachedModel] },
 				publish,
@@ -1040,7 +1473,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const controller = createActualyzeProvider({
 			fetch: async () => jsonResponse({ data: [modelEntry("fresh-login-model")] }),
 		});
-		vi.stubEnv("ACTUALYZE_TARGET", "new-target");
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		const answers = ["new-key"];
 		await controller.provider.auth.apiKey?.login?.({
 			signal: new AbortController().signal,
@@ -1049,14 +1482,11 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		// pi's post-login refresh supersedes the stale in-flight refresh, so its
 		// publishes return false; the pending login catalog must survive them.
-		const [oldCachedModel] = parseCatalog(
-			{ data: [modelEntry("old-model")] },
-			"https://old-target.actualyze.ai/openai/v1",
-		);
+		const [oldCachedModel] = parseCatalog({ data: [modelEntry("old-model")] }, appBaseUrl);
 		const superseded = vi.fn(async (_publication: ModelsPublication) => false);
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("old-target", "old-key"),
+				credential: credential("app", "old-key"),
 				stored: { models: [oldCachedModel] },
 				publish: superseded,
 			}),
@@ -1072,7 +1502,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("new-target", "new-key"),
+				credential: serverCredential("new-key"),
 				allowNetwork: false,
 				publish: matching,
 			}),
@@ -1085,11 +1515,11 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const network = vi.fn<typeof fetch>(async (input) => {
 			const url = new URL(input instanceof Request ? input.url : input);
 			return jsonResponse({
-				data: [modelEntry(url.hostname.startsWith("old-target.") ? "old-model" : "fresh-login-model")],
+				data: [modelEntry(url.hostname === "app.actualyze.ai" ? "old-model" : "fresh-login-model")],
 			});
 		});
 		const controller = createActualyzeProvider({ fetch: network });
-		vi.stubEnv("ACTUALYZE_TARGET", "new-target");
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		const answers = ["new-key"];
 		await controller.provider.auth.apiKey?.login?.({
 			signal: new AbortController().signal,
@@ -1099,17 +1529,14 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		// A mismatched refresh publishes the old target's catalog (restore and
 		// network both run) but never consumes the pending login catalog: a
 		// successful publish could equally be a stale refresh racing the login.
-		const [oldCachedModel] = parseCatalog(
-			{ data: [modelEntry("old-model")] },
-			"https://old-target.actualyze.ai/openai/v1",
-		);
+		const [oldCachedModel] = parseCatalog({ data: [modelEntry("old-model")] }, appBaseUrl);
 		const publish = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
 			return true;
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("old-target", "old-key"),
+				credential: credential("app", "old-key"),
 				stored: { models: [oldCachedModel] },
 				publish,
 			}),
@@ -1117,7 +1544,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		expect(controller.getModels().map((model) => model.id)).toEqual(["old-model"]);
 		const refreshInput = network.mock.calls.at(-1)?.[0];
 		const refreshedHost = new URL(refreshInput instanceof Request ? refreshInput.url : String(refreshInput)).hostname;
-		expect(refreshedHost).toBe("old-target.actualyze.ai");
+		expect(refreshedHost).toBe("app.actualyze.ai");
 
 		// Pending survived: a later refresh matching the login credential
 		// republishes the login catalog from memory without a network fetch.
@@ -1128,7 +1555,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		network.mockClear();
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("new-target", "new-key"),
+				credential: serverCredential("new-key"),
 				publish: later,
 			}),
 		);
@@ -1148,7 +1575,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		const network = vi.fn<typeof fetch>(async (input) => {
 			const url = new URL(input instanceof Request ? input.url : input);
-			if (url.hostname.startsWith("old-target.")) {
+			if (url.hostname === "app.actualyze.ai") {
 				await oldFetchGate;
 				return jsonResponse({ data: [modelEntry("old-model")] });
 			}
@@ -1165,13 +1592,13 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		const staleRefresh = controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("old-target", "old-key"),
+				credential: credential("app", "old-key"),
 				publish,
 			}),
 		);
 
 		// Login completes while the stale refresh is in flight.
-		vi.stubEnv("ACTUALYZE_TARGET", "new-target");
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
 		const answers = ["new-key"];
 		await controller.provider.auth.apiKey?.login?.({
 			signal: new AbortController().signal,
@@ -1195,7 +1622,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("new-target", "new-key"),
+				credential: serverCredential("new-key"),
 				allowNetwork: false,
 				stored: persisted ? { models: persisted.models } : undefined,
 				publish: syncPublish,
@@ -1212,19 +1639,19 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			publication.update?.();
 			return true;
 		});
-		// Install target A's catalog.
-		await controller.provider.refreshModels?.(refreshContext({ credential: credential("target-a", "a-key"), publish }));
+		// Install production's catalog.
+		await controller.provider.refreshModels?.(refreshContext({ credential: credential("app", "a-key"), publish }));
 		expect(controller.getModels().map((model) => model.id)).toEqual(["a-model"]);
 
-		// Cache-only refresh under target B with no stored generation: the
-		// in-memory A catalog must not stay visible under B's auth.
+		// Cache-only refresh under the other server with no stored generation:
+		// the in-memory production catalog must not stay visible under its auth.
 		const cleanup = vi.fn(async (publication: ModelsPublication) => {
 			publication.update?.();
 			return true;
 		});
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("target-b", "b-key"),
+				credential: serverCredential("b-key"),
 				allowNetwork: false,
 				publish: cleanup,
 			}),
@@ -1242,11 +1669,11 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			publication.update?.();
 			return true;
 		};
-		await controller.provider.refreshModels?.(refreshContext({ credential: credential("old", "old-key"), publish }));
-		const [storedOld] = parseCatalog({ data: [modelEntry("old-model")] }, "https://old.actualyze.ai/openai/v1");
+		await controller.provider.refreshModels?.(refreshContext({ credential: credential("app", "old-key"), publish }));
+		const [storedOld] = parseCatalog({ data: [modelEntry("old-model")] }, appBaseUrl);
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("customer", "new-key"),
+				credential: serverCredential("new-key"),
 				allowNetwork: false,
 				stored: { models: [storedOld] },
 				publish,
@@ -1259,7 +1686,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		const network = vi.fn<typeof fetch>(async (input) => {
 			const url = new URL(input instanceof Request ? input.url : input);
 			return jsonResponse({
-				data: [modelEntry(url.hostname.startsWith("new.") ? "new-model" : "old-model")],
+				data: [modelEntry(url.hostname === "actualyze.example.com" ? "new-model" : "old-model")],
 			});
 		});
 		const controller = createActualyzeProvider({ fetch: network });
@@ -1269,11 +1696,11 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 			publication.update?.();
 			return true;
 		};
-		await controller.provider.refreshModels?.(refreshContext({ credential: credential("old", "old-key"), publish }));
-		const [storedOld] = parseCatalog({ data: [modelEntry("old-model")] }, "https://old.actualyze.ai/openai/v1");
+		await controller.provider.refreshModels?.(refreshContext({ credential: credential("app", "old-key"), publish }));
+		const [storedOld] = parseCatalog({ data: [modelEntry("old-model")] }, appBaseUrl);
 		await controller.provider.refreshModels?.(
 			refreshContext({
-				credential: credential("new", "new-key"),
+				credential: serverCredential("new-key"),
 				stored: { models: [storedOld] },
 				publish,
 			}),
@@ -1307,7 +1734,7 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		);
 		const controller = createActualyzeProvider({ fetch: network });
 		// The stored generation holds the zero unknown-price sentinel for every rate.
-		const [zeroCost] = parseCatalog({ data: [modelEntry("priced")] }, "https://customer.actualyze.ai/openai/v1");
+		const [zeroCost] = parseCatalog({ data: [modelEntry("priced")] }, appBaseUrl);
 		const stored = { models: [zeroCost] };
 		const publications: ModelsPublication[] = [];
 		const publish = async (publication: ModelsPublication) => {
@@ -1349,5 +1776,110 @@ describe("dynamic Actualyze catalog lifecycle", () => {
 		await controller.provider.refreshModels?.(refreshContext({ publish }));
 		await expect(controller.provider.refreshModels?.(refreshContext({ publish }))).rejects.toThrow(/duplicate/u);
 		expect(controller.getModels().map((model) => model.id)).toEqual(["model-a", "model-b"]);
+	});
+});
+
+/** `URL authorization` for every request sent. */
+function sentRequests(network: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
+	return network.mock.calls.map(
+		([input, init]) => `${String(input)} ${new Headers(init?.headers).get("authorization") ?? ""}`,
+	);
+}
+
+describe("a server flag given without a value", () => {
+	const flags: Array<{ flag: string; options: { url?: () => true; target?: () => true } }> = [
+		{ flag: "url", options: { url: () => true } },
+		{ flag: "target", options: { target: () => true } },
+	];
+
+	it.each(flags)(
+		"reports the provider unavailable for $flag even when the environment names a server and a key",
+		async ({ options }) => {
+			const { provider } = createActualyzeProvider(options);
+			const ctx = authContext({ ACTUALYZE_URL: otherServer, ACTUALYZE_API_KEY: "ambient-key" });
+			const signal = new AbortController().signal;
+			await expect(provider.auth.apiKey?.resolve({ ctx, signal })).resolves.toBeUndefined();
+			await expect(provider.auth.apiKey?.check?.({ ctx, signal })).resolves.toBeUndefined();
+		},
+	);
+
+	it.each(flags)("reports the provider unavailable for $flag when nothing else names a server", async ({ options }) => {
+		const { provider } = createActualyzeProvider(options);
+		const ctx = authContext({ ACTUALYZE_API_KEY: "ambient-key" });
+		const signal = new AbortController().signal;
+		await expect(provider.auth.apiKey?.resolve({ ctx, signal })).resolves.toBeUndefined();
+		await expect(provider.auth.apiKey?.check?.({ ctx, signal })).resolves.toBeUndefined();
+	});
+
+	it.each(flags)("reports a saved key that names no endpoint unavailable for $flag", async ({ options }) => {
+		const { provider } = createActualyzeProvider(options);
+		await expect(
+			provider.auth.apiKey?.resolve({
+				ctx: authContext({}),
+				credential: { type: "api_key", key: "stored-key" },
+				signal: new AbortController().signal,
+			}),
+		).resolves.toBeUndefined();
+	});
+
+	it.each(flags)("still resolves a saved login's own endpoint for $flag", async ({ options }) => {
+		const { provider } = createActualyzeProvider(options);
+		await expect(
+			provider.auth.apiKey?.resolve({
+				ctx: authContext({ ACTUALYZE_API_KEY: "ambient-key" }),
+				credential: serverCredential("stored-key"),
+				signal: new AbortController().signal,
+			}),
+		).resolves.toMatchObject({ auth: { apiKey: "stored-key", baseUrl: otherBaseUrl }, source: "stored credential" });
+	});
+
+	it.each(flags)("refuses login for $flag before prompting", async ({ options }) => {
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
+		const network = vi.fn<typeof fetch>();
+		const controller = createActualyzeProvider({ ...options, fetch: network });
+		const interaction = keyInteraction("secret");
+		await expect(controller.provider.auth.apiKey?.login?.(interaction)).rejects.toBeInstanceOf(
+			ActualyzeConfigurationError,
+		);
+		expect(interaction.prompt).not.toHaveBeenCalled();
+		expect(network).not.toHaveBeenCalled();
+	});
+
+	it.each(flags)("sends no refresh request for $flag with an ambient key", async ({ options }) => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ ...options, fetch: network });
+		await controller.provider.refreshModels?.(
+			refreshContext({
+				credential: undefined,
+				publish: async (publication) => {
+					publication.update?.();
+					return true;
+				},
+			}),
+		);
+		expect(network).not.toHaveBeenCalled();
+		expect(controller.getModels()).toEqual([]);
+	});
+
+	it.each(flags)("sends nothing at load for $flag with ACTUALYZE_API_KEY and a named model", async ({ options }) => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "ambient-key");
+		vi.stubEnv("ACTUALYZE_URL", otherServer);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ ...options, fetch: network });
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(false);
+		await expect(
+			controller.primeCatalog({ credential: { type: "api_key", key: "stored-key" }, modelId: "model-a" }),
+		).resolves.toBe(false);
+		expect(network).not.toHaveBeenCalled();
+	});
+
+	it.each(flags)("still fetches at load with a saved login's own key and endpoint for $flag", async ({ options }) => {
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ ...options, fetch: network });
+		await expect(
+			controller.primeCatalog({ credential: serverCredential("stored-key"), modelId: "model-a" }),
+		).resolves.toBe(true);
+		expect(sentRequests(network)).toEqual([`${otherBaseUrl}/models Bearer stored-key`]);
 	});
 });

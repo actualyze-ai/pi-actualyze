@@ -1,26 +1,30 @@
 import { normalizeContext, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { parseCatalog } from "../src/catalog.js";
-import { actualyzeBaseUrl, normalizeBaseUrl, normalizeTarget, validateApiKey } from "../src/endpoint.js";
+import { validateApiKey } from "../src/endpoint.js";
 import { createActualyzeProvider } from "../src/provider.js";
 import { createGuardedFetch, getJson } from "../src/transport.js";
 
-const target = process.env.ACTUALYZE_TARGET;
-const openaiBaseUrl = process.env.ACTUALYZE_OPENAI_BASE_URL;
 const apiKey = process.env.ACTUALYZE_API_KEY;
-const live =
-	process.env.ACTUALYZE_LIVE_TEST === "1" &&
-	(target !== undefined || openaiBaseUrl !== undefined) &&
-	apiKey !== undefined;
+const live = process.env.ACTUALYZE_LIVE_TEST === "1" && apiKey !== undefined;
 
-/** The base URL under test and the env a resolved request carries for it: ACTUALYZE_OPENAI_BASE_URL, else the target. */
-function liveEndpoint(): { baseUrl: string; env: Record<string, string> } {
-	if (openaiBaseUrl) {
-		const baseUrl = normalizeBaseUrl(openaiBaseUrl);
-		return { baseUrl, env: { ACTUALYZE_OPENAI_BASE_URL: baseUrl } };
+/**
+ * The base URL under test and the env a resolved request carries for it,
+ * resolved from the environment by the provider itself, so the live key goes
+ * only where the provider would send it. Throws before any request when the
+ * environment's values are invalid or name different servers.
+ */
+async function liveEndpoint(): Promise<{ baseUrl: string; env: Record<string, string> }> {
+	const resolved = await createActualyzeProvider().provider.auth.apiKey?.resolve({
+		ctx: { env: async (name) => process.env[name], fileExists: async () => false },
+		credential: undefined,
+		signal: AbortSignal.timeout(1_000),
+	});
+	const baseUrl = resolved?.auth.baseUrl;
+	if (!baseUrl || !resolved.env) {
+		throw new Error("The environment names no usable Actualyze server; check ACTUALYZE_URL and the other settings");
 	}
-	const label = normalizeTarget(target ?? "");
-	return { baseUrl: actualyzeBaseUrl(label), env: { ACTUALYZE_TARGET: label } };
+	return { baseUrl, env: resolved.env };
 }
 const liveModel = process.env.ACTUALYZE_LIVE_MODEL;
 const liveInference = live && process.env.ACTUALYZE_LIVE_INFERENCE === "1" && liveModel !== undefined;
@@ -29,7 +33,7 @@ const liveAdvisory = live && process.env.ACTUALYZE_LIVE_INFERENCE === "1" && adv
 
 describe.skipIf(!live)("Actualyze live catalog", () => {
 	it("preserves exact raw catalog ID and count parity", async () => {
-		const { baseUrl } = liveEndpoint();
+		const { baseUrl } = await liveEndpoint();
 		const payload = await getJson(`${baseUrl}/models`, validateApiKey(apiKey ?? ""), {
 			fetch: createGuardedFetch(baseUrl),
 			signal: AbortSignal.timeout(12_000),
@@ -44,7 +48,7 @@ describe.skipIf(!live)("Actualyze live catalog", () => {
 
 describe.skipIf(!liveInference)("Actualyze live inference", () => {
 	it("completes a native streamed tool loop", async () => {
-		const { baseUrl, env } = liveEndpoint();
+		const { baseUrl, env } = await liveEndpoint();
 		const secret = validateApiKey(apiKey ?? "");
 		const [model] = parseCatalog(
 			{
@@ -103,7 +107,7 @@ describe.skipIf(!liveInference)("Actualyze live inference", () => {
 
 describe.skipIf(!liveAdvisory)("Actualyze live advisory flags", () => {
 	it("streams from a catalog entry advertising streaming and tool use as false", async () => {
-		const { baseUrl, env } = liveEndpoint();
+		const { baseUrl, env } = await liveEndpoint();
 		const secret = validateApiKey(apiKey ?? "");
 		const payload = (await getJson(`${baseUrl}/models`, secret, {
 			fetch: createGuardedFetch(baseUrl),

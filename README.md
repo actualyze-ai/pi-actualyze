@@ -26,8 +26,9 @@ Start pi and authenticate:
 /login actualyze
 ```
 
-Enter your Actualyze API key when asked. Login connects to the production
-endpoint, `https://app.actualyze.ai`, and does not ask about environments.
+Enter your Actualyze API key when asked. Login connects to
+`https://app.actualyze.ai` unless you name another Actualyze server (see
+[Another Actualyze Server](#another-actualyze-server)).
 
 Login validates the credentials, downloads the complete model catalog, and makes
 the discovered models available immediately. Open pi's model selector:
@@ -38,9 +39,9 @@ the discovered models available immediately. Open pi's model selector:
 
 Select any model under the `actualyze` provider.
 
-Upgrading from 2.x? A key set only through `ACTUALYZE_API_KEY` now needs an
-endpoint as well (a target or base URL) or a saved login; see
-[Upgrading to 3.0](#upgrading-to-30).
+Upgrading from 3.x? A key set only through `ACTUALYZE_API_KEY` now goes to
+`app.actualyze.ai` unless `ACTUALYZE_URL` names another server. See
+[Upgrading from 3.x](#upgrading-from-3x).
 
 ## The Problem
 
@@ -61,12 +62,10 @@ Completions implementation.
 
 The provider owns the complete lifecycle:
 
-1. **Configuration:** `/login actualyze` asks only for an API key and logs in
-   to production (`app`) unless another endpoint is selected. A target label
-   always maps to the fixed endpoint `https://<target>.actualyze.ai/openai/v1`,
-   and a launcher can name any other Actualyze environment with
-   `ACTUALYZE_OPENAI_BASE_URL`. A key from the environment is sent only to an
-   endpoint the environment names.
+1. **Configuration:** `/login actualyze` asks only for an API key. The server
+   is `https://app.actualyze.ai` unless `ACTUALYZE_URL` or `--actualyze-url`
+   names another one, as in Actualyze Desktop. A key from `ACTUALYZE_API_KEY`
+   goes to the same server.
 
 2. **Credential validation:** Before pi saves anything, the provider sends an
    authenticated `GET /models` request through a guarded transport. Invalid
@@ -161,8 +160,8 @@ pi --no-extensions -e .
 
 - pi `1.0.0` or newer
 - Node.js `22.19.0` or newer for development
-- Network access to `app.actualyze.ai` (or the selected target or base URL)
-- An Actualyze API key valid for that endpoint
+- Network access to `app.actualyze.ai`, or to the server you name
+- An Actualyze API key valid for that server
 
 ## Configuration
 
@@ -184,98 +183,93 @@ Actualyze API key for app.actualyze.ai
 Login fetches and validates the catalog before returning the credential to pi. A
 failed validation stores nothing.
 
-### Selecting Another Environment
+### Another Actualyze Server
 
-Most users never need this section. To use a target other than production,
-select it before logging in with either the `--actualyze-target` flag or the
-`ACTUALYZE_TARGET` environment variable:
+Most users never need this section. To use a self-hosted or other Actualyze
+server, name it before logging in with the `--actualyze-url` flag or the
+`ACTUALYZE_URL` environment variable.
 
 ```bash
-pi --actualyze-target staging
+pi --actualyze-url https://actualyze.example.com
 ```
 
 ```text
 /login actualyze
 ```
 
-The endpoint is resolved in this order:
+The value is the server's address as Actualyze Desktop takes it, `https://`
+with a host and an optional port. A bare host such as `actualyze.example.com`
+is read as `https://actualyze.example.com`. The provider adds `/openai/v1`, so
+the example above sends requests to `https://actualyze.example.com/openai/v1`.
 
-| Priority | Source                                                        | Example                         |
-| -------- | ------------------------------------------------------------- | ------------------------------- |
-| 1        | Saved credential's endpoint                                   | set by the last `/login`        |
-| 2        | The target with `ACTUALYZE_OPENAI_BASE_URL` (they must agree) | `pi --actualyze-target staging` |
-| 3        | Production (`app`), for `/login` only                         | `/login actualyze`              |
+The address may not include a user name, password, path, query or fragment.
+Plain `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`, such as
+a local Actualyze stack. Login rejects an invalid address before asking for the
+API key.
 
-The target is the `--actualyze-target` flag when it is set, else
-`ACTUALYZE_TARGET`. A target or `ACTUALYZE_OPENAI_BASE_URL` alone names the
-endpoint (see [below](#another-actualyze-environment-by-url) for the base URL).
-They can both be set only when they name the same endpoint; when they disagree,
-the provider stays unavailable and sends nothing.
+The server is chosen in this order.
 
-The target `-` selects no `*.actualyze.ai` target, which leaves the choice to
-`ACTUALYZE_OPENAI_BASE_URL`. Set it as `ACTUALYZE_TARGET=-` or
-`--actualyze-target=-`: pi reads a `-` after a space as an option of its own and
-exits with `Unknown option: -`. A label works either way, as in
-`--actualyze-target staging`.
+| Priority | Source                                                                             | Example                                    |
+| -------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
+| 1        | The saved login's server                                                           | set by the last `/login`                   |
+| 2        | `--actualyze-url`, else `ACTUALYZE_URL`, together with `ACTUALYZE_OPENAI_BASE_URL` | `pi --actualyze-url actualyze.example.com` |
+| 3        | `https://app.actualyze.ai`                                                         | `/login actualyze`                         |
 
-Production is a default only for `/login`, whose prompt names the host you are
-entering a key for. A key from `ACTUALYZE_API_KEY` is never sent to production
-unless a target or base URL names it: with only the key set, the provider is
-unavailable.
+Values in step 2 that name different servers make the provider unavailable,
+and login refuses them, so a key never goes to a server that one of them did
+not name. An invalid value does the same. The provider never falls back to
+`app.actualyze.ai` in place of a server you named.
 
-At login there is no saved credential yet, so the flag, the environment
-variables, or the production default decide. A saved credential keeps the
-endpoint it was created with; to move a saved login to another environment,
-start pi with the flag and run `/login actualyze` again.
+With no saved login and nothing in step 2, a key from `ACTUALYZE_API_KEY` goes
+to `app.actualyze.ai`. If your key belongs to another server, set
+`ACTUALYZE_URL` next to the key or pass `--actualyze-url`.
 
-The target `staging` resolves only to:
-
-```text
-https://staging.actualyze.ai/openai/v1
-```
-
-Target labels may contain ASCII letters, digits, and internal hyphens. The
-provider rejects dots, schemes, paths, ports, whitespace, Unicode lookalikes,
-control characters, and labels longer than 63 characters. Uppercase ASCII letters
-are normalized to lowercase. Login rejects an invalid label before asking for
-the API key.
-
-### Another Actualyze Environment by URL
-
-A tool that launches pi for one run against an Actualyze environment outside
-`*.actualyze.ai` sets `ACTUALYZE_OPENAI_BASE_URL` to that environment's OpenAI
-base URL, for example `https://actualyze.example.com/openai/v1`, together with
-the run's key in `ACTUALYZE_API_KEY`. The provider then discovers models and
-sends inference there, and nowhere else.
-
-The value must be an absolute `https` URL without a user name, password, query,
-or fragment. Plain `http` is accepted only for `localhost`, `127.0.0.1`, and
-`[::1]`, such as a local Actualyze stack. A value that breaks these rules makes
-the provider unavailable instead of being ignored, because the key set beside it
-belongs to that endpoint. `/login actualyze` uses the variable too when it is
-set, and the saved credential keeps the base URL.
+A saved login keeps the server it was created with. To move it to another
+server, start pi with the flag and run `/login actualyze` again.
 
 Plain `http` requests connect directly and never through a proxy, whatever
 `HTTP_PROXY` or pi's `httpProxy` setting says. A request to `localhost` fails
 when the name resolves to any address that is not loopback, for example through
 a hosts-file entry.
 
+### Another Actualyze Server by Base URL
+
+A tool that launches pi for one run can name the server with
+`ACTUALYZE_OPENAI_BASE_URL` instead, set to its OpenAI base URL, for example
+`https://actualyze.example.com/openai/v1`, together with the run's key in
+`ACTUALYZE_API_KEY`. Actualyze Desktop sets it for the runs it launches, along
+with `ACTUALYZE_URL`.
+
+The value must be an absolute `https` URL without a user name, password, query
+or fragment, with plain `http` accepted only for the same loopback hosts. When
+`ACTUALYZE_URL` is set as well, both must name the same server. A value that
+breaks these rules makes the provider unavailable instead of being ignored,
+because the key set beside it belongs to that server. `/login actualyze` uses
+the variable too when it is set. The saved credential then keeps the base URL.
+
 ### Environment Configuration
 
-For non-interactive authentication, set the API key and the endpoint before
-starting pi:
+For non-interactive authentication, set the API key before starting pi.
 
 ```bash
 export ACTUALYZE_API_KEY='your-api-key'
-export ACTUALYZE_TARGET=app
 pi
 ```
 
-| Variable                    | Required                                  | Description                                                                          |
-| --------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `ACTUALYZE_API_KEY`         | Yes                                       | API key for the endpoint                                                             |
-| `ACTUALYZE_TARGET`          | Unless `ACTUALYZE_OPENAI_BASE_URL` is set | DNS label, such as `app` for production; `-` selects none; `--actualyze-target` wins |
-| `ACTUALYZE_OPENAI_BASE_URL` | Unless a target is set                    | Full OpenAI base URL of an Actualyze environment                                     |
+The key goes to `app.actualyze.ai`. For a key that belongs to another server,
+name the server next to it.
+
+```bash
+export ACTUALYZE_API_KEY='your-api-key'
+export ACTUALYZE_URL=https://actualyze.example.com
+pi
+```
+
+| Variable                    | Required | Default                    | Description                                                                        |
+| --------------------------- | -------- | -------------------------- | ---------------------------------------------------------------------------------- |
+| `ACTUALYZE_API_KEY`         | Yes      | none                       | API key for the server                                                             |
+| `ACTUALYZE_URL`             | No       | `https://app.actualyze.ai` | Address of the Actualyze server; `--actualyze-url` wins                            |
+| `ACTUALYZE_OPENAI_BASE_URL` | No       | none                       | Full OpenAI base URL of the server, for launchers; must agree with `ACTUALYZE_URL` |
 
 Stored credential fields take precedence over the corresponding environment
 variables. Invalid ambient configuration is treated as unavailable authentication.
@@ -287,9 +281,9 @@ resolves the credential.
 ### Credential Storage and Logout
 
 Pi stores the API key in its provider credential store and stores only the
-non-secret endpoint in credential metadata: the target, or
-`ACTUALYZE_OPENAI_BASE_URL` for a login made with that variable set. A
-production login looks like this:
+non-secret server in credential metadata: `ACTUALYZE_TARGET` set to `app` for
+a login that named no server, or `ACTUALYZE_OPENAI_BASE_URL` for a login to a
+server you named. A login to the default server looks like this:
 
 ```json
 {
@@ -319,8 +313,9 @@ GET <base-url>/models
 Authorization: Bearer <api-key>
 ```
 
-The base URL is `https://<target>.actualyze.ai/openai/v1` for a target, or the
-value of `ACTUALYZE_OPENAI_BASE_URL`.
+The base URL is the server's address followed by `/openai/v1`, such as
+`https://app.actualyze.ai/openai/v1`, or the value of
+`ACTUALYZE_OPENAI_BASE_URL`.
 
 The list response, not a bundled static file, is authoritative for model membership.
 The provider registers exactly one model for every unique valid list ID.
@@ -361,16 +356,20 @@ interactive deadline.
   login's endpoint, or when the run names a model that catalog lacks. The fetch
   uses the login's key and goes only to the endpoint saved with it.
 - Without a saved login, only a run that names an Actualyze model fetches this
-  way, with the key and endpoint the environment names, when pi's cache lacks
+  way, with the environment's key and server, when pi's cache lacks
   `<id>` for that endpoint. A model pattern that is not an exact ID, such as
   one with a `:high` thinking suffix, always fetches. A saved login counts as
   none here when it has no endpoint of its own, or when pi runs its key as a
   command (`!`) or expands it from the environment (`$NAME`).
+- When pi's saved Actualyze entry holds any server setting, or a setting this
+  fetch cannot read, a key from `ACTUALYZE_API_KEY` goes only to a server that
+  the environment or a flag names explicitly. `app.actualyze.ai` is not a
+  fallback then.
 - A run that names an Actualyze model cannot start without the catalog, so pi
   waits up to the 10-second catalog budget for it. Any other start waits at
   most 3 seconds and then goes on as it would have without the catalog.
   `--offline` skips the fetch.
-- Same-target key rotation persists the newly validated login catalog instead of
+- Same-server key rotation persists the newly validated login catalog instead of
   restoring the previous key's catalog.
 
 ## Model Metadata
@@ -423,7 +422,7 @@ supported for Actualyze models; `models` entries are not (see
 [Security](#security)).
 
 While pi has no Actualyze model list loaded, for example after switching to a
-target that lists no models, a `providers.actualyze` entry in `models.json` makes
+server that lists no models, a `providers.actualyze` entry in `models.json` makes
 pi send a request for a model it already holds through its own OpenAI client
 instead of this provider. Such a request still goes to the active endpoint with
 the active key, but without the guarded transport, the endpoint checks, or the
@@ -505,20 +504,31 @@ request, under any letter case, the provider sends your value unchanged.
 
 ## Security
 
+When nothing names a server, a key goes to `https://app.actualyze.ai`. That
+holds for a key from `ACTUALYZE_API_KEY` or pi's `--api-key`, and for a key in
+pi's `auth.json` saved without a server, such as one written by hand. If you
+use a self-hosted or other Actualyze server, set `ACTUALYZE_URL` next to the key
+or pass `--actualyze-url`, so the key goes there and nowhere else.
+
 Authenticated traffic is deliberately constrained:
 
-- a key from the environment goes only to an endpoint the environment names, and
-  production is a default only for `/login`, whose prompt names the host;
+- a key saved by `/login actualyze` goes only to the server saved with it,
+  whatever the environment or the flags name;
+- values that name different servers, or an invalid value, make the provider
+  unavailable instead of falling back to `app.actualyze.ai`;
+- `/login` names the host in its key prompt;
 - the catalog fetch while pi loads sends a saved login's key only to the
-  endpoint saved with that login;
-- targets are one validated ASCII DNS label;
-- a base URL is an absolute URL without credentials, query, or fragment;
+  server saved with that login;
+- a server address is `https://` with a host and an optional port and nothing
+  else;
+- a base URL is an absolute URL without credentials, query or fragment;
 - all requests must use HTTPS, except plain HTTP to a `localhost`, `127.0.0.1`,
   or `[::1]` base URL, which goes directly to this machine and never through a
   proxy, and is refused when `localhost` resolves to any address that is not
   loopback;
 - the origin must exactly match the configured endpoint;
-- paths must remain beneath the base URL's path (`/openai/v1` for a target);
+- paths must remain beneath the base URL's path (`/openai/v1` for a server
+  address);
 - redirects are rejected with `redirect: "error"`;
 - cached models from another endpoint are discarded, so the catalog never mixes
   endpoints;
@@ -564,14 +574,14 @@ The provider is designed to fail without corrupting a valid catalog:
 
 ## pi Commands and CLI Behavior
 
-| Command              | Purpose                                                       |
-| -------------------- | ------------------------------------------------------------- |
-| `/login actualyze`   | Enter an API key, validate it, and discover models            |
-| `/model`             | Browse and select discovered Actualyze models                 |
-| `/logout actualyze`  | Remove the stored Actualyze credential                        |
-| `--actualyze-target` | CLI flag selecting a target (`--actualyze-target=-` for none) |
-| `pi list`            | Show installed pi packages                                    |
-| `pi remove …`        | Uninstall the package                                         |
+| Command             | Purpose                                                                   |
+| ------------------- | ------------------------------------------------------------------------- |
+| `/login actualyze`  | Enter an API key, validate it, and discover models                        |
+| `/model`            | Browse and select discovered Actualyze models                             |
+| `/logout actualyze` | Remove the stored Actualyze credential                                    |
+| `--actualyze-url`   | CLI flag naming an Actualyze server other than `https://app.actualyze.ai` |
+| `pi list`           | Show installed pi packages                                                |
+| `pi remove …`       | Uninstall the package                                                     |
 
 ### Print Mode and Model Listing
 
@@ -627,20 +637,20 @@ pi remove /absolute/path/to/pi-actualyze
 pi install /absolute/path/to/pi-actualyze
 ```
 
-### Login rejects the target or base URL
+### Login rejects the server address
 
-Login never asks for an endpoint, so this only happens when `--actualyze-target`,
-`ACTUALYZE_TARGET`, or `ACTUALYZE_OPENAI_BASE_URL` holds an invalid value, when a
-target and the base URL name different endpoints, or when the target is `-` and
-no base URL is set. Pass only the DNS label:
+Login never asks for a server, so this only happens when `--actualyze-url`,
+`ACTUALYZE_URL`, or `ACTUALYZE_OPENAI_BASE_URL` holds an invalid value, or when
+they name different servers. Pass the server's address alone:
 
 ```bash
-pi --actualyze-target staging
+pi --actualyze-url https://actualyze.example.com
 ```
 
-Do not pass `staging.actualyze.ai`, `https://staging.actualyze.ai`, a port, path,
-or surrounding whitespace. For an environment outside `*.actualyze.ai`, set
-`ACTUALYZE_OPENAI_BASE_URL` instead. Unset all three to log in to production.
+Do not add `/openai/v1` or another path, a query, a user name, or a password.
+`ACTUALYZE_OPENAI_BASE_URL` is the variable that takes the full base URL. An
+older `ACTUALYZE_TARGET` that is still set must name the same server, or be
+unset. Unset them all to log in to `app.actualyze.ai`.
 
 ### pi exits with `Unknown provider "actualyze"`
 
@@ -648,11 +658,11 @@ pi looks up `--provider actualyze --model <id>` before it refreshes catalogs fro
 the network, so the provider needs a cached catalog or a successful fetch while
 the extension loads. Check that:
 
-- the environment names an endpoint (`ACTUALYZE_TARGET=app` for production, or
-  `ACTUALYZE_OPENAI_BASE_URL`) as well as `ACTUALYZE_API_KEY`, or you have run
-  `/login actualyze`; a key alone names no endpoint;
+- `ACTUALYZE_API_KEY` is set, or you have run `/login actualyze`;
+- for a key that does not belong to `app.actualyze.ai`, `ACTUALYZE_URL` names
+  its server;
 - a first run is not started with `--offline`; and
-- the endpoint accepts the key: `/login actualyze` reports the error.
+- the server accepts the key: `/login actualyze` reports the error.
 
 A saved login stores its catalog when you log in. If that cache is gone, the
 next start fetches it again.
@@ -661,10 +671,10 @@ next start fetches it again.
 
 Check that:
 
-- the API key belongs to the selected endpoint (production unless you chose
+- the API key belongs to the server (`app.actualyze.ai` unless you named
   another one);
-- the endpoint's `/models` (for a target,
-  `https://<target>.actualyze.ai/openai/v1/models`) is reachable;
+- the server's `/openai/v1/models`, such as
+  `https://app.actualyze.ai/openai/v1/models`, is reachable;
 - a proxy is not returning HTML or a redirect; and
 - the endpoint returns a complete OpenAI-style JSON model list.
 
@@ -673,7 +683,7 @@ The provider intentionally rejects redirects and non-JSON responses.
 ### Models do not appear in `--list-models` or `pi -p`
 
 These modes show only the saved model list. With a saved login, the extension
-fetches it while pi loads when none is saved, so check that the login's endpoint
+fetches it while pi loads when none is saved, so check that the login's server
 answers within 3 seconds. Otherwise start interactive pi once, or run
 `/login actualyze`, to fetch and save it. See
 [Print Mode and Model Listing](#print-mode-and-model-listing).
@@ -684,6 +694,36 @@ Zero means Actualyze lists no cost for the model, so its price is unknown, not
 free. See [Pricing](#pricing). After an upgrade from pi-actualyze 2.0.0 or
 earlier, a saved model list shows zero costs until pi next refreshes it from
 Actualyze.
+
+## Upgrading from 3.x
+
+A saved login from `/login actualyze` keeps working with the server it was made
+with. These things change.
+
+- **A key from the environment goes to `app.actualyze.ai` by default.** With
+  `ACTUALYZE_API_KEY` set, or a key passed with pi's `--api-key`, and nothing
+  naming a server, 3.x sent the key nowhere and the provider was unavailable.
+  The key now goes to `https://app.actualyze.ai`, as it did in 2.x. If the key
+  belongs to another server, set `ACTUALYZE_URL` next to it before you upgrade.
+- **`ACTUALYZE_URL` and `--actualyze-url`** name any Actualyze server by its
+  address, as Actualyze Desktop does (see
+  [Another Actualyze Server](#another-actualyze-server)). They replace target
+  labels, so `ACTUALYZE_TARGET=<label>` becomes
+  `ACTUALYZE_URL=<label>.actualyze.ai`.
+- **Target labels still work.** `ACTUALYZE_TARGET`, `--actualyze-target` and
+  saved logins that store a target keep working as before, including `-`, which
+  names no `*.actualyze.ai` target and keeps the default from applying.
+- **A key saved without a server** in pi's `auth.json`, such as one written by
+  hand, also goes to `app.actualyze.ai` when nothing names a server. 3.x used
+  it only with a target or base URL from the environment.
+- **Every value must agree.** When more than one of `ACTUALYZE_URL`,
+  `ACTUALYZE_TARGET` and `ACTUALYZE_OPENAI_BASE_URL` is set, they must name the
+  same server, or the provider is unavailable. A shell that sets `ACTUALYZE_URL`
+  for another Actualyze tool now points pi at that server too.
+- **Downgrading.** A login made with `ACTUALYZE_URL` is saved with
+  `ACTUALYZE_OPENAI_BASE_URL`, which 3.x reads, so it keeps its server.
+- **SDK hosts.** `createActualyzeProvider` takes a `url` option beside
+  `target`. A provider env passed to `stream()` may name `ACTUALYZE_URL`.
 
 ## Upgrading to 3.0
 
@@ -697,7 +737,7 @@ A saved login from `/login actualyze` keeps working as before. What changes:
   or run `/login actualyze` once.
 - **`ACTUALYZE_OPENAI_BASE_URL`** names the endpoint for a run, so a launcher can
   point pi at an Actualyze environment outside `*.actualyze.ai` (see
-  [Another Actualyze Environment by URL](#another-actualyze-environment-by-url)).
+  [Another Actualyze Server by Base URL](#another-actualyze-server-by-base-url)).
   When a target is set as well, both must name the same endpoint.
 - **`ACTUALYZE_TARGET=-`** (or `--actualyze-target=-`, with the `=`) selects no
   `*.actualyze.ai` target.
@@ -742,12 +782,13 @@ context overflow, and isolated pi package loading.
 
 ### Live Tests
 
-Live tests never run through `npm test` or `npm run check`.
+Live tests never run through `npm test` or `npm run check`. They use
+`https://app.actualyze.ai` unless `ACTUALYZE_URL` or
+`ACTUALYZE_OPENAI_BASE_URL` names another server.
 
 Catalog-only parity check:
 
 ```bash
-ACTUALYZE_TARGET=app \
 ACTUALYZE_API_KEY='...' \
 npm run test:live
 ```
@@ -755,7 +796,6 @@ npm run test:live
 Paid streamed tool-loop check:
 
 ```bash
-ACTUALYZE_TARGET=app \
 ACTUALYZE_API_KEY='...' \
 ACTUALYZE_LIVE_INFERENCE=1 \
 ACTUALYZE_LIVE_MODEL='<model-id>' \
@@ -765,7 +805,6 @@ npm run test:live
 Optional advisory-capability model:
 
 ```bash
-ACTUALYZE_TARGET=app \
 ACTUALYZE_API_KEY='...' \
 ACTUALYZE_LIVE_INFERENCE=1 \
 ACTUALYZE_LIVE_ADVISORY_MODEL='<model-id>' \
@@ -777,12 +816,11 @@ use; the advisory model is expected to advertise both as false. The default live
 command fetches only the catalog and verifies raw-to-parsed ID parity; the paid
 streamed tool loop runs only with the explicit inference flag and model.
 
-To run the same suite against an environment outside `*.actualyze.ai`, such as a
-local Actualyze stack or a mock on this machine, name its base URL instead of a
-target:
+To run the same suite against another server, such as a local Actualyze stack
+or a mock on this machine, name its address.
 
 ```bash
-ACTUALYZE_OPENAI_BASE_URL='http://127.0.0.1:8080/openai/v1' \
+ACTUALYZE_URL='http://127.0.0.1:8080' \
 ACTUALYZE_API_KEY='...' \
 npm run test:live
 ```
@@ -800,7 +838,7 @@ would mean the API renamed those fields. The endpoint must be `https`, or plain
 `http` on this machine. Without both variables the test is skipped:
 
 ```bash
-ACTUALYZE_BASE_URL='https://<target>.actualyze.ai/openai/v1' \
+ACTUALYZE_BASE_URL='https://app.actualyze.ai/openai/v1' \
 ACTUALYZE_API_KEY='...' \
 npm run test:contract
 ```

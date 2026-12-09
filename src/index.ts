@@ -3,9 +3,12 @@ import { join } from "node:path";
 import type { AnyModel, ApiKeyCredential } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, getAgentDir, parseArgs, readStoredCredential } from "@earendil-works/pi-coding-agent";
 import {
-	ACTUALYZE_NO_TARGET,
+	ACTUALYZE_OPENAI_BASE_URL_ENV,
 	ACTUALYZE_PROVIDER_ID,
+	ACTUALYZE_TARGET_ENV,
 	ACTUALYZE_TARGET_FLAG,
+	ACTUALYZE_URL_ENV,
+	ACTUALYZE_URL_FLAG,
 	STARTUP_CATALOG_BUDGET_MS,
 } from "./constants.js";
 import { createActualyzeProvider } from "./provider.js";
@@ -19,13 +22,19 @@ export {
 } from "./provider.js";
 
 interface CommandLine {
-	/** The `--actualyze-target` value. */
-	target: string | undefined;
+	/** The `--actualyze-url` value, `true` when the flag has no value. */
+	url: string | boolean | undefined;
+	/** The `--actualyze-target` value, `true` when the flag has no value. */
+	target: string | boolean | undefined;
 	/**
 	 * The model id that `--provider actualyze --model <id>` or
 	 * `--model actualyze/<id>` names, when the command line names one.
 	 */
 	model: string | undefined;
+}
+
+function flagValue(value: unknown): string | boolean | undefined {
+	return typeof value === "string" || typeof value === "boolean" ? value : undefined;
 }
 
 /**
@@ -34,9 +43,10 @@ interface CommandLine {
  */
 function readCommandLine(): CommandLine {
 	// Assumes pi's CLI owns process.argv. SDK hosts that pass flags through
-	// extensionFlagValues are not seen here; they should use ACTUALYZE_TARGET
-	// or createActualyzeProvider({ target }) instead.
+	// extensionFlagValues are not seen here; they should use ACTUALYZE_URL
+	// or createActualyzeProvider({ url }) instead.
 	const parsed = parseArgs(process.argv.slice(2));
+	const url = parsed.unknownFlags.get(ACTUALYZE_URL_FLAG);
 	const target = parsed.unknownFlags.get(ACTUALYZE_TARGET_FLAG);
 	const provider = parsed.provider?.toLowerCase();
 	const prefix = `${ACTUALYZE_PROVIDER_ID}/`;
@@ -46,7 +56,7 @@ function readCommandLine(): CommandLine {
 	} else if (parsed.model?.toLowerCase().startsWith(prefix) && provider === undefined) {
 		model = parsed.model.slice(prefix.length);
 	}
-	return { target: typeof target === "string" ? target : undefined, model };
+	return { url: flagValue(url), target: flagValue(target), model };
 }
 
 /**
@@ -68,30 +78,53 @@ function cachedModels(): readonly AnyModel[] | undefined {
 	}
 }
 
+interface StoredEntry {
+	/** The credential, when its key is one pi uses as written. */
+	credential: ApiKeyCredential | undefined;
+	/** Whether the entry holds server settings, readable or not, whatever its key. */
+	namesServer: boolean;
+}
+
+const SERVER_ENV_NAMES = [ACTUALYZE_TARGET_ENV, ACTUALYZE_URL_ENV, ACTUALYZE_OPENAI_BASE_URL_ENV];
+
 /**
- * The Actualyze API key that pi's CLI has stored in auth.json in its agent
- * dir, read with pi's own reader, which leaves the key as written. When pi
- * reads it, a key that starts with `!` runs as a shell command and `$NAME`
- * expands from the environment. This extension does neither, so only a key
- * that pi uses as written counts; anything else counts as no credential.
+ * The Actualyze entry that pi's CLI has stored in auth.json in its agent dir,
+ * read with pi's own reader, which leaves the key as written. When pi reads
+ * it, a key that starts with `!` runs as a shell command and `$NAME` expands
+ * from the environment. This extension does neither, so only a key that pi
+ * uses as written counts as a credential. The entry's server settings count
+ * either way, so that a key from the environment never goes to production
+ * when the entry names another server or holds settings that cannot be read.
  */
-function storedCredential(): ApiKeyCredential | undefined {
+function storedEntry(): StoredEntry {
 	const stored: unknown = readStoredCredential(ACTUALYZE_PROVIDER_ID);
-	if (typeof stored !== "object" || stored === null) return undefined;
+	if (typeof stored !== "object" || stored === null) return { credential: undefined, namesServer: false };
 	const { type, key, env } = stored as Record<string, unknown>;
-	if (type !== "api_key" || typeof key !== "string" || key.startsWith("!") || key.includes("$")) {
-		return undefined;
+	if (env !== undefined && (typeof env !== "object" || env === null || Array.isArray(env))) {
+		return { credential: undefined, namesServer: true };
 	}
-	if (env === undefined) return { type, key };
-	if (typeof env !== "object" || env === null || Array.isArray(env)) return undefined;
-	const values = Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string");
-	return { type, key, env: Object.fromEntries(values) };
+	const entries = env === undefined ? [] : Object.entries(env);
+	// An env with a value that is not text, under any name, is one this
+	// extension cannot read as pi does: no credential, and settings that
+	// cannot be read, rather than a filtered env.
+	if (!entries.every((entry): entry is [string, string] => typeof entry[1] === "string")) {
+		return { credential: undefined, namesServer: true };
+	}
+	const namesServer = entries.some(([name, value]) => SERVER_ENV_NAMES.includes(name) && value !== "");
+	if (type !== "api_key" || typeof key !== "string" || key.startsWith("!") || key.includes("$")) {
+		return { credential: undefined, namesServer };
+	}
+	if (env === undefined) return { credential: { type, key }, namesServer };
+	return { credential: { type, key, env: Object.fromEntries(entries) }, namesServer };
 }
 
 export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void> {
+	pi.registerFlag(ACTUALYZE_URL_FLAG, {
+		description: "Actualyze server address, such as https://actualyze.example.com (default https://app.actualyze.ai)",
+		type: "string",
+	});
 	pi.registerFlag(ACTUALYZE_TARGET_FLAG, {
-		// pi reads a separate `-` value as another option, so the help shows the `=` form.
-		description: `Actualyze target label, such as app for production (--${ACTUALYZE_TARGET_FLAG}=${ACTUALYZE_NO_TARGET} selects none)`,
+		description: `Actualyze target label, such as app (--${ACTUALYZE_URL_FLAG} names any server)`,
 		type: "string",
 	});
 	let commandLine: CommandLine | undefined;
@@ -99,25 +132,32 @@ export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void
 		commandLine ??= readCommandLine();
 		return commandLine;
 	};
+	const flag = (
+		name: string,
+		fromArgv: (line: CommandLine) => string | boolean | undefined,
+	): string | boolean | undefined => {
+		let value: boolean | string | undefined;
+		try {
+			value = pi.getFlag(name);
+		} catch {
+			// getFlag throws once this extension runtime is stale (after
+			// /reload). The old provider can stay registered, and check()
+			// must never throw, so fall back to argv, which cannot change.
+			value = undefined;
+		}
+		// `true` is a flag given without a value, which the provider refuses
+		// rather than resolve production for it.
+		if (typeof value === "string" || value === true) return value;
+		// pi applies extension flag values only after its startup cache-only
+		// model refresh, so getFlag() is still undefined during that refresh.
+		// Without the argv value, `--actualyze-url` with an ambient
+		// ACTUALYZE_API_KEY would resolve production at startup and restore
+		// none of the selected server's cached catalog.
+		return fromArgv(argv());
+	};
 	const controller = createActualyzeProvider({
-		target: () => {
-			let value: boolean | string | undefined;
-			try {
-				value = pi.getFlag(ACTUALYZE_TARGET_FLAG);
-			} catch {
-				// getFlag throws once this extension runtime is stale (after
-				// /reload). The old provider can stay registered, and check()
-				// must never throw, so fall back to argv, which cannot change.
-				value = undefined;
-			}
-			if (typeof value === "string") return value;
-			// pi applies extension flag values only after its startup cache-only
-			// model refresh, so getFlag() is still undefined during that refresh.
-			// Without the argv value, `--actualyze-target` with an ambient
-			// ACTUALYZE_API_KEY would resolve no endpoint at startup and restore
-			// none of the selected target's cached catalog.
-			return argv().target;
-		},
+		url: () => flag(ACTUALYZE_URL_FLAG, (line) => line.url),
+		target: () => flag(ACTUALYZE_TARGET_FLAG, (line) => line.target),
 	});
 	// pi chooses the session's model from the models it holds after its
 	// cache-only startup refresh, before any network refresh, and does not
@@ -132,13 +172,14 @@ export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void
 	// thinking suffix is not an exact id, so it still fetches. ModelRuntime
 	// treats any PI_OFFLINE value as offline.
 	const model = argv().model;
-	const credential = storedCredential();
+	const { credential, namesServer } = storedEntry();
 	if ((model !== undefined || credential !== undefined) && process.env.PI_OFFLINE === undefined) {
 		try {
 			await controller.primeCatalog({
 				modelId: model,
 				cached: cachedModels(),
 				credential,
+				storedNamesServer: namesServer,
 				// Without a named model a failed fetch leaves pi where it would
 				// have started anyway, so an endpoint that does not answer holds
 				// up the start only briefly.
