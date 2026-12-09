@@ -54,9 +54,10 @@ by commit SHA. Read that repository's README before changing a caller.
 
 Pull requests run no dependency audit. Dependency review blocks a pull request
 that adds a dependency with an advisory of moderate or higher severity.
-Dependabot alerts and security updates cover advisories in the rest of the tree. The release workflow and the daily scan
-audit the full tree and fail on any advisory of moderate or higher severity, so
-an advisory blocks a publish until it is fixed.
+Dependabot alerts and security updates cover advisories in the rest of the tree.
+The release workflow and the daily scan audit the full tree and fail on any
+advisory of moderate or higher severity, so an advisory blocks a publish until
+it is fixed.
 
 ## Architecture
 
