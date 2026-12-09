@@ -38,7 +38,7 @@ pi --no-extensions -e .
 | `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                        |
 | `pre-push` hook              | `npm run check`                                                                                        |
 | CI (`ci.yml`)                | `npm ci`, `npm run check`, and `npm audit signatures` on Node 22 and 24, plus actionlint and zizmor    |
-| CI (`ci.yml`) audit job      | The release's full-tree `npm audit --audit-level=moderate`, so an advisory fails CI before a release   |
+| CI (`ci.yml`) audit job      | Full-tree `npm audit`, reported as warnings and in the job summary without failing the pull request    |
 | CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                         |
 | CI (`dependency-review.yml`) | Blocks pull requests that add vulnerable, denied, or disallowed-license dependencies                   |
 | CI (`vuln-scan.yml`)         | Daily full-tree `npm audit`, `npm audit signatures`, and a provenance check of every published version |
@@ -54,6 +54,12 @@ reusable CI workflow has no audit step, every workflow is a thin caller of a
 reusable workflow in
 [actualyze-ai/oss-workflows](https://github.com/actualyze-ai/oss-workflows), pinned
 by commit SHA. Read that repository's README before changing a caller.
+
+Neither an advisory nor an `npm audit` error fails the audit job in `ci.yml`. It
+shows each advisory of moderate or higher severity as a warning and in the job
+summary, and it warns when `npm audit` can't produce a report. The release
+workflow's audit still fails on those advisories, so they block a publish until
+they are fixed.
 
 ## Architecture
 
