@@ -47,7 +47,7 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"undici": "^8.12.3"
+		"undici": "^8.14.1"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-ai": ">=1.0.0",
@@ -67,7 +67,7 @@
 		"@earendil-works/pi-coding-agent": {
 			"cross-spawn": "^7.1.1",
 			"minimatch": "^11.0.8",
-			"undici": "^8.12.3"
+			"undici": "^8.14.1"
 		}
 	},
 	"pi": {
