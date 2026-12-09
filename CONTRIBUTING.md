@@ -33,20 +33,20 @@ pi --no-extensions -e .
 
 ## Development workflow
 
-| Where                        | What runs                                                                                              |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                        |
-| `pre-push` hook              | `npm run check`                                                                                        |
-| CI (`ci.yml`)                | `npm ci`, `npm run check`, and `npm audit signatures` on Node 22 and 24, plus actionlint and zizmor    |
-| CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                         |
-| CI (`dependency-review.yml`) | Blocks pull requests that add denied, disallowed-license or moderate-or-worse vulnerable dependencies  |
-| CI (`vuln-scan.yml`)         | Daily audit, signatures and provenance check. Scheduled failures open or update a `vuln-scan` issue    |
-| CI (`compat.yml`)            | Daily tests against pi's pinned, `latest`, and `next` releases; failures open a `compat` issue         |
-| CI (`contract-tests.yml`)    | Daily `npm run test:contract` against a live endpoint from the `contract-tests` environment            |
-| CI (`scorecard.yml`)         | OpenSSF Scorecard, weekly and on pushes to `main`                                                      |
-| CI (`release.yml`)           | On `v*` tags: the release checks, then `npm publish` and a draft GitHub Release after approval         |
-| CI (`finalize-release.yml`)  | Run by hand after the release: checks the npm version and the draft, then publishes the draft          |
-| Never automatically          | Live tests (`npm run test:live`), which spend real credentials and money                               |
+| Where                        | What runs                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                       |
+| `pre-push` hook              | `npm run check`                                                                                       |
+| CI (`ci.yml`)                | `npm ci`, `npm run check`, and `npm audit signatures` on Node 22 and 24, plus actionlint and zizmor   |
+| CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                        |
+| CI (`dependency-review.yml`) | Blocks pull requests that add denied, disallowed-license or moderate-or-worse vulnerable dependencies |
+| CI (`vuln-scan.yml`)         | Daily audit, signatures and provenance check. Scheduled failures open or update a `vuln-scan` issue   |
+| CI (`compat.yml`)            | Daily tests against pi's pinned, `latest`, and `next` releases; failures open a `compat` issue        |
+| CI (`contract-tests.yml`)    | Daily `npm run test:contract` against a live endpoint from the `contract-tests` environment           |
+| CI (`scorecard.yml`)         | OpenSSF Scorecard, weekly and on pushes to `main`                                                     |
+| CI (`release.yml`)           | On `v*` tags: the release checks, then `npm publish` and a draft GitHub Release after approval        |
+| CI (`finalize-release.yml`)  | Run by hand after the release: checks the npm version and the draft, then publishes the draft         |
+| Never automatically          | Live tests (`npm run test:live`), which spend real credentials and money                              |
 
 Every workflow is a thin caller of a reusable workflow in
 [actualyze-ai/oss-workflows](https://github.com/actualyze-ai/oss-workflows), pinned
