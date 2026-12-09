@@ -38,10 +38,9 @@ pi --no-extensions -e .
 | `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                        |
 | `pre-push` hook              | `npm run check`                                                                                        |
 | CI (`ci.yml`)                | `npm ci`, `npm run check`, and `npm audit signatures` on Node 22 and 24, plus actionlint and zizmor    |
-| CI (`ci.yml`) audit job      | Full-tree `npm audit`, reported as warnings and in the job summary without failing the pull request    |
 | CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                         |
-| CI (`dependency-review.yml`) | Blocks pull requests that add vulnerable, denied, or disallowed-license dependencies                   |
-| CI (`vuln-scan.yml`)         | Daily full-tree `npm audit`, `npm audit signatures`, and a provenance check of every published version |
+| CI (`dependency-review.yml`) | Blocks pull requests that add denied, disallowed-license or moderate-or-worse vulnerable dependencies  |
+| CI (`vuln-scan.yml`)         | Daily audit, signatures and provenance check. Scheduled failures open or update a `vuln-scan` issue    |
 | CI (`compat.yml`)            | Daily tests against pi's pinned, `latest`, and `next` releases; failures open a `compat` issue         |
 | CI (`contract-tests.yml`)    | Daily `npm run test:contract` against a live endpoint from the `contract-tests` environment            |
 | CI (`scorecard.yml`)         | OpenSSF Scorecard, weekly and on pushes to `main`                                                      |
@@ -49,17 +48,15 @@ pi --no-extensions -e .
 | CI (`finalize-release.yml`)  | Run by hand after the release: checks the npm version and the draft, then publishes the draft          |
 | Never automatically          | Live tests (`npm run test:live`), which spend real credentials and money                               |
 
-Apart from the audit job in `ci.yml`, which warns on findings without failing
-and runs `npm audit` itself because the reusable CI workflow has no audit step,
-every workflow is a thin caller of a reusable workflow in
+Every workflow is a thin caller of a reusable workflow in
 [actualyze-ai/oss-workflows](https://github.com/actualyze-ai/oss-workflows), pinned
 by commit SHA. Read that repository's README before changing a caller.
 
-Neither an advisory nor an `npm audit` error fails the audit job in `ci.yml`. It
-shows each advisory of moderate or higher severity as a warning and in the job
-summary. It also warns when `npm audit` can't produce a report. The release
-workflow's audit still fails on those advisories, so they block a publish until
-they are fixed.
+Pull requests run no dependency audit. Dependency review blocks a pull request
+that adds a dependency with an advisory of moderate or higher severity.
+Dependabot alerts and security updates cover advisories in the rest of the tree. The release workflow and the daily scan
+audit the full tree and fail on any advisory of moderate or higher severity, so
+an advisory blocks a publish until it is fixed.
 
 ## Architecture
 
