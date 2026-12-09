@@ -93,13 +93,27 @@ const ALPHANUMERICS = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0
 const alphanumeric = fc.constantFrom(...ALPHANUMERICS);
 const labelInterior = fc.constantFrom(...ALPHANUMERICS, "-");
 
-/** One DNS label: 1 to 63 ASCII letters, digits and internal hyphens, in mixed case. */
+/**
+ * One DNS label: 1 to 63 ASCII letters, digits and internal hyphens, in mixed
+ * case. ACE labels (xn--) are included, valid punycode or not, because the
+ * target check accepts any such label.
+ */
 const targetLabel = fc.oneof(
 	alphanumeric,
 	fc
 		.tuple(alphanumeric, fc.array(labelInterior, { maxLength: 61, size: "max" }), alphanumeric)
 		.map(([first, middle, last]) => `${first}${middle.join("")}${last}`),
+	fc
+		.tuple(fc.mixedCase(fc.constant("xn--")), fc.array(labelInterior, { maxLength: 58, size: "max" }), alphanumeric)
+		.map(([prefix, middle, last]) => `${prefix}${middle.join("")}${last}`),
 );
+
+/**
+ * Labels without the ACE prefix, for hosts a URL parser must read the same
+ * way on every supported Node.js. Parsers differ on ACE labels with invalid
+ * punycode such as xn--a, which Node.js 22 rejects and Node.js 24 accepts.
+ */
+const urlTargetLabel = targetLabel.filter((label) => !label.toLowerCase().startsWith("xn--"));
 
 /** Characters outside ASCII, including ones whose case mappings are ASCII letters (K, ſ, İ, ı, ﬀ). */
 const nonAsciiCharacter = fc.oneof(
@@ -223,7 +237,7 @@ const nonLoopbackHost = fc.oneof(
 	fc.mixedCase(fc.constant("localhost.")),
 	fc.domain().map((domain) => `localhost.${domain}`),
 	fc.domain().map((domain) => `127.0.0.1.${domain}`),
-	targetLabel.map((label) => `${label}.localhost`),
+	urlTargetLabel.map((label) => `${label}.localhost`),
 );
 
 /** Schemes other than http and https, in mixed case. */
@@ -319,22 +333,21 @@ describe("Actualyze target labels over generated input", () => {
 		},
 	);
 
+	// Checked on the string, so ACE labels count too: a URL with nothing but
+	// lowercase letters, digits and hyphens before .actualyze.ai cannot name
+	// another host, whether or not the runtime's parser accepts the label.
 	it.prop([fc.oneof(targetLabel, invalidTarget, anyString)])(
 		"never names a host other than one label under actualyze.ai, whatever the input",
 		(value) => {
 			const baseUrl = outcomeOf(() => actualyzeBaseUrl(value));
 			if (baseUrl === undefined) return;
-			const url = new URL(baseUrl);
-			expect(url.protocol).toBe("https:");
-			expect(url.hostname).toMatch(/^[a-z0-9-]+\.actualyze\.ai$/u);
-			expect(`${url.origin}${url.pathname}`).toBe(baseUrl);
-			expect(url.pathname).toBe(ACTUALYZE_API_PATH);
+			expect(baseUrl).toMatch(/^https:\/\/[a-z0-9-]+\.actualyze\.ai\/openai\/v1$/u);
 		},
 	);
 
 	// Endpoint selection compares base URLs as strings, so every way of naming
 	// the same server must produce the same one.
-	it.prop([targetLabel, fc.constantFrom("", "https://", "HTTPS://"), fc.constantFrom("", ":443"), fc.boolean()])(
+	it.prop([urlTargetLabel, fc.constantFrom("", "https://", "HTTPS://"), fc.constantFrom("", ":443"), fc.boolean()])(
 		"names the same base URL as the matching server address and full base URL",
 		(label, scheme, defaultPort, trailingSlash) => {
 			const host = `${label}.ACTUALYZE.ai${defaultPort}`;
