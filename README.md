@@ -361,6 +361,13 @@ interactive deadline.
   one with a `:high` thinking suffix, always fetches. A saved login counts as
   none here when it has no endpoint of its own, or when pi runs its key as a
   command (`!`) or expands it from the environment (`$NAME`).
+- A run started with `--provider actualyze --model <id>` and pi's `--api-key`
+  fetches this way with that key, whether or not there is a saved login,
+  because pi uses the key in place of any saved one. The server is the one the
+  flags and the environment name, else `app.actualyze.ai`. The startup restore
+  of a saved catalog uses that key's server too. The `--model actualyze/<id>`
+  form does not send the key this way, because another provider can list a
+  model whose ID starts with `actualyze/`.
 - When pi's saved Actualyze entry holds any server setting, or a setting this
   fetch cannot read, a key from `ACTUALYZE_API_KEY` goes only to a server that
   the environment or a flag names explicitly. `app.actualyze.ai` is not a

@@ -1786,6 +1786,465 @@ function sentRequests(network: ReturnType<typeof vi.fn<typeof fetch>>): string[]
 	);
 }
 
+describe("a command-line key", () => {
+	const commandLineKey = () => "cli-key";
+
+	it("sends the key to production when nothing names a server", async () => {
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(true);
+		expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+		expect(controller.getModels().map((model) => model.baseUrl)).toEqual([appBaseUrl, appBaseUrl]);
+	});
+
+	it.each<{ case: string; env: Record<string, string>; url?: string; baseUrl: string }>([
+		{ case: "ACTUALYZE_URL", env: { ACTUALYZE_URL: otherServer }, baseUrl: otherBaseUrl },
+		{ case: "the selected server", env: {}, url: "http://127.0.0.1:8080", baseUrl: "http://127.0.0.1:8080/openai/v1" },
+		{ case: "ACTUALYZE_OPENAI_BASE_URL", env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl }, baseUrl: otherBaseUrl },
+	])("sends the key to the server $case names", async ({ env, url, baseUrl }) => {
+		for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, url: () => url, apiKey: commandLineKey });
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(true);
+		expect(sentRequests(network)).toEqual([`${baseUrl}/models Bearer cli-key`]);
+	});
+
+	it.each([undefined, ""])("primes with the environment's key when the command-line key is %j", async (key) => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, apiKey: () => key });
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(true);
+		expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer env-key`]);
+	});
+
+	// pi resolves a command-line key as a credential of its own with no
+	// endpoint, so neither the saved key nor the saved endpoint applies.
+	it.each<{ case: string; credential: ApiKeyCredential }>([
+		{ case: "another server", credential: serverCredential("stored-key") },
+		{ case: "only the - target", credential: { type: "api_key", key: "stored-key", env: { ACTUALYZE_TARGET: "-" } } },
+	])(
+		"uses the key in place of ACTUALYZE_API_KEY and a saved credential naming $case, sending it to production",
+		async ({ credential: stored }) => {
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			await expect(
+				controller.primeCatalog({ credential: stored, storedNamesServer: true, modelId: "model-a" }),
+			).resolves.toBe(true);
+			expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+		},
+	);
+
+	it("uses the key in place of the stored credential that a network refresh receives", async () => {
+		vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+		await controller.provider.refreshModels?.(
+			refreshContext({
+				credential: serverCredential("stored-key"),
+				publish: async (publication) => {
+					publication.update?.();
+					return true;
+				},
+			}),
+		);
+		expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+		expect(controller.getModels().map((model) => model.baseUrl)).toEqual([appBaseUrl, appBaseUrl]);
+	});
+
+	it("leaves check and resolve to the credential pi passes", async () => {
+		const { provider } = createActualyzeProvider({ apiKey: commandLineKey });
+		await expect(
+			provider.auth.apiKey?.resolve({
+				ctx: authContext({}),
+				credential: serverCredential("stored-key"),
+				signal: new AbortController().signal,
+			}),
+		).resolves.toMatchObject({ auth: { apiKey: "stored-key", baseUrl: otherBaseUrl } });
+		// pi passes the command-line key itself once it applies it.
+		await expect(
+			provider.auth.apiKey?.check?.({ ctx: authContext({}), signal: new AbortController().signal }),
+		).resolves.toBeUndefined();
+	});
+
+	describe("once pi applies it", () => {
+		function refreshWith(
+			controller: ReturnType<typeof createActualyzeProvider>,
+			credential: ApiKeyCredential | undefined,
+			allowNetwork = true,
+		): Promise<void> | undefined {
+			return controller.provider.refreshModels?.(
+				refreshContext({
+					credential,
+					allowNetwork,
+					publish: async (publication) => {
+						publication.update?.();
+						return true;
+					},
+				}),
+			);
+		}
+
+		// pi refreshes in two phases. The cache-only phase passes the
+		// credential as pi holds it: the bare override once pi applies the
+		// key, nothing after /logout. The network phase passes the key with
+		// the endpoint env that resolve() returned.
+		const bareKey: ApiKeyCredential = { type: "api_key", key: "cli-key" };
+		const resolvedKey: ApiKeyCredential = { type: "api_key", key: "cli-key", env: { ACTUALYZE_TARGET: "app" } };
+
+		/** pi's two-phase refresh: cache-only with `held`, then network with `resolved`. */
+		async function piRefresh(
+			controller: ReturnType<typeof createActualyzeProvider>,
+			held: ApiKeyCredential | undefined,
+			resolved: ApiKeyCredential | undefined = held,
+		): Promise<void> {
+			await refreshWith(controller, held, false);
+			await refreshWith(controller, resolved, true);
+		}
+
+		/** Startup refreshes with the stored login, then pi applies the command-line key. */
+		async function applied(network: ReturnType<typeof vi.fn<typeof fetch>>) {
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			await piRefresh(controller, serverCredential("stored-key"));
+			await piRefresh(controller, bareKey, resolvedKey);
+			expect(sentRequests(network)).toEqual([
+				`${appBaseUrl}/models Bearer cli-key`,
+				`${appBaseUrl}/models Bearer cli-key`,
+			]);
+			network.mockClear();
+			return controller;
+		}
+
+		it("sends the environment's key after a logout, though the getter still returns the command-line key", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = await applied(network);
+			vi.stubEnv("ACTUALYZE_API_KEY", "env-key");
+			await piRefresh(controller, undefined);
+			expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer env-key`]);
+		});
+
+		it("sends nothing after a logout with no environment key", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = await applied(network);
+			await piRefresh(controller, undefined);
+			expect(network).not.toHaveBeenCalled();
+		});
+
+		it("keeps the command-line key when only network refreshes follow its handoff", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = await applied(network);
+			await refreshWith(controller, resolvedKey, true);
+			expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+		});
+
+		// pi resolves auth with the applied key before it sends a request, so
+		// the provider has seen that key in resolve() too by the time of logout.
+		it("sends nothing after a logout with no environment key when pi had resolved the command-line key", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = await applied(network);
+			await controller.provider.auth.apiKey?.resolve({
+				ctx: authContext({}),
+				credential: { type: "api_key", key: "cli-key" },
+				signal: new AbortController().signal,
+			});
+			await piRefresh(controller, undefined);
+			expect(sentRequests(network)).toEqual([]);
+		});
+
+		it("uses a stored credential pi passes later instead of the command-line key", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = await applied(network);
+			await piRefresh(controller, serverCredential("stored-key"));
+			expect(sentRequests(network)).toEqual([`${otherBaseUrl}/models Bearer stored-key`]);
+		});
+
+		it("keeps a catalog from a later login to another server", async () => {
+			const network = vi.fn<typeof fetch>(async (input) =>
+				jsonResponse({ data: [modelEntry(requestedHost([input]) === "actualyze.example.com" ? "other" : "app")] }),
+			);
+			const controller = await applied(network);
+			await piRefresh(controller, undefined);
+			vi.stubEnv("ACTUALYZE_URL", otherServer);
+			await expect(controller.provider.auth.apiKey?.login?.(keyInteraction("new-key"))).resolves.toEqual(
+				serverCredential("new-key"),
+			);
+			expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([`other ${otherBaseUrl}`]);
+			network.mockClear();
+
+			await refreshWith(controller, serverCredential("new-key"), false);
+			await refreshWith(controller, serverCredential("new-key"));
+			expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([`other ${otherBaseUrl}`]);
+			expect(sentRequests(network)).toEqual([`${otherBaseUrl}/models Bearer new-key`]);
+		});
+
+		describe("onApiKeyDropped", () => {
+			const sameKeyLogin: ApiKeyCredential = {
+				type: "api_key",
+				key: "cli-key",
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+			};
+
+			function reporting(apiKey: () => string | undefined = commandLineKey) {
+				const calls: boolean[] = [];
+				const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+				const controller = createActualyzeProvider({
+					fetch: network,
+					apiKey,
+					onApiKeyDropped: (dropped) => calls.push(dropped),
+				});
+				return { controller, calls };
+			}
+
+			it("is never called before pi hands over the bare key", async () => {
+				const { controller, calls } = reporting();
+				await piRefresh(controller, serverCredential("stored-key"));
+				await piRefresh(controller, sameKeyLogin);
+				await piRefresh(controller, undefined);
+				expect(calls).toEqual([]);
+			});
+
+			it("reports false on a cache-only handoff and true on the next cache-only refresh without the bare key", async () => {
+				const { controller, calls } = reporting();
+				await piRefresh(controller, serverCredential("stored-key"));
+				await refreshWith(controller, bareKey, false);
+				expect(calls).toEqual([false]);
+				await refreshWith(controller, undefined, false);
+				expect(calls).toEqual([false, true]);
+			});
+
+			it.each<{ case: string; credential: ApiKeyCredential | undefined }>([
+				{ case: "the resolved key with its default server env", credential: resolvedKey },
+				{ case: "the same key with another server env", credential: sameKeyLogin },
+				{ case: "another stored login", credential: serverCredential("stored-key") },
+				{ case: "no credential", credential: undefined },
+				{ case: "the bare key", credential: bareKey },
+			])(
+				"is not called for a network refresh with $case, before or after the handoff",
+				async ({ credential: next }) => {
+					const { controller, calls } = reporting();
+					await refreshWith(controller, next, true);
+					expect(calls).toEqual([]);
+					await refreshWith(controller, bareKey, false);
+					await refreshWith(controller, next, true);
+					expect(calls).toEqual([false]);
+				},
+			);
+
+			it.each<{ case: string; credential: ApiKeyCredential }>([
+				{ case: "another stored login", credential: serverCredential("stored-key") },
+				{ case: "a stored login that holds the same key with its own server", credential: sameKeyLogin },
+			])(
+				"reports true for $case in a cache-only refresh after the handoff, and false again for the bare key",
+				async ({ credential: next }) => {
+					const { controller, calls } = reporting();
+					await refreshWith(controller, bareKey, false);
+					await refreshWith(controller, next, false);
+					await refreshWith(controller, bareKey, false);
+					expect(calls).toEqual([false, true, false]);
+				},
+			);
+
+			it.each([undefined, ""])("is never called when the command-line key is %j", async (key) => {
+				const { controller, calls } = reporting(() => key);
+				await refreshWith(controller, bareKey, false);
+				await refreshWith(controller, undefined, false);
+				expect(calls).toEqual([]);
+			});
+		});
+
+		// A network-phase credential carries the key with a server env, so it
+		// does not hand the key over even when the key matches.
+		it("does not latch on a network refresh with the same key and a server env", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			await refreshWith(controller, {
+				type: "api_key",
+				key: "cli-key",
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+			});
+			await refreshWith(controller, serverCredential("stored-key"));
+			expect(sentRequests(network)).toEqual([
+				`${appBaseUrl}/models Bearer cli-key`,
+				`${appBaseUrl}/models Bearer cli-key`,
+			]);
+		});
+
+		it("does not latch on a network refresh with the bare key", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			await refreshWith(controller, bareKey, true);
+			network.mockClear();
+			await refreshWith(controller, serverCredential("stored-key"), true);
+			expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+		});
+
+		// pi's override is the bare key; a saved login that holds the same key
+		// carries its own server and is not that override.
+		describe("when the stored login holds the same key with its own server", () => {
+			const sameKeyLogin: ApiKeyCredential = {
+				type: "api_key",
+				key: "cli-key",
+				env: { ACTUALYZE_OPENAI_BASE_URL: otherBaseUrl },
+			};
+
+			it("keeps the primed catalog and the command-line key's server across the startup refresh", async () => {
+				const network = vi.fn<typeof fetch>(async (input) =>
+					jsonResponse({ data: [modelEntry(requestedHost([input]) === "app.actualyze.ai" ? "primed" : "other")] }),
+				);
+				const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+				await expect(controller.primeCatalog({ credential: sameKeyLogin, modelId: "primed" })).resolves.toBe(true);
+				const publications: ModelsPublication[] = [];
+				await controller.provider.refreshModels?.(
+					refreshContext({
+						credential: sameKeyLogin,
+						allowNetwork: false,
+						stored: { models: parseCatalog({ data: [modelEntry("other")] }, otherBaseUrl) },
+						publish: async (publication) => {
+							publications.push(publication);
+							publication.update?.();
+							return true;
+						},
+					}),
+				);
+				expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([`primed ${appBaseUrl}`]);
+				expect(publications.at(-1)?.persist?.models.map((model) => model.baseUrl)).toEqual([appBaseUrl]);
+
+				// Not latched: the next network refresh with that login still goes to the command-line key's server.
+				network.mockClear();
+				await refreshWith(controller, sameKeyLogin);
+				expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+				expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([`primed ${appBaseUrl}`]);
+			});
+
+			it("uses the ambient server for the command-line key across that refresh", async () => {
+				vi.stubEnv("ACTUALYZE_URL", "http://127.0.0.1:8080");
+				const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+				const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+				await refreshWith(controller, sameKeyLogin);
+				await refreshWith(controller, sameKeyLogin);
+				expect(sentRequests(network)).toEqual([
+					"http://127.0.0.1:8080/openai/v1/models Bearer cli-key",
+					"http://127.0.0.1:8080/openai/v1/models Bearer cli-key",
+				]);
+			});
+
+			it("latches on a later bare key, after which the stored login's own server applies", async () => {
+				const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+				const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+				await piRefresh(controller, sameKeyLogin);
+				await refreshWith(controller, bareKey, false);
+				network.mockClear();
+				await refreshWith(controller, sameKeyLogin);
+				expect(sentRequests(network)).toEqual([`${otherBaseUrl}/models Bearer cli-key`]);
+			});
+		});
+
+		it.each<{ case: string; env: Record<string, string> }>([
+			{ case: "an empty env", env: {} },
+			{ case: "empty server settings", env: { ACTUALYZE_TARGET: "", ACTUALYZE_URL: "" } },
+		])("latches on the key with $case", async ({ env }) => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			await refreshWith(controller, { type: "api_key", key: "cli-key", env }, false);
+			network.mockClear();
+			await refreshWith(controller, serverCredential("stored-key"));
+			expect(sentRequests(network)).toEqual([`${otherBaseUrl}/models Bearer stored-key`]);
+		});
+	});
+
+	describe("across pi's startup refresh", () => {
+		const publishAll = vi.fn(async (publication: ModelsPublication) => {
+			publication.update?.();
+			return true;
+		});
+
+		it.each([
+			{ case: "production", url: undefined, baseUrl: appBaseUrl },
+			{ case: "the selected server", url: otherServer, baseUrl: otherBaseUrl },
+		])(
+			"restores a cached catalog for $case that lists the named model, with no stored or environment key",
+			async ({ url, baseUrl }) => {
+				const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+				const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey, url: () => url });
+				const cached = parseCatalog(catalogPayload, baseUrl);
+				await expect(controller.primeCatalog({ modelId: "model-a", cached })).resolves.toBe(false);
+				await controller.provider.refreshModels?.(
+					refreshContext({
+						credential: undefined,
+						allowNetwork: false,
+						stored: { models: cached },
+						publish: publishAll,
+					}),
+				);
+				expect(network).not.toHaveBeenCalled();
+				expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([
+					`model-a ${baseUrl}`,
+					`model-b ${baseUrl}`,
+				]);
+			},
+		);
+
+		it("keeps and persists the primed catalog when the stored login names another server", async () => {
+			const network = vi.fn<typeof fetch>(async () => jsonResponse({ data: [modelEntry("primed")] }));
+			const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+			const stored = serverCredential("stored-key");
+			await expect(controller.primeCatalog({ credential: stored, modelId: "primed" })).resolves.toBe(true);
+			const [storedOther] = parseCatalog({ data: [modelEntry("other-model")] }, otherBaseUrl);
+			const publications: ModelsPublication[] = [];
+			await controller.provider.refreshModels?.(
+				refreshContext({
+					credential: stored,
+					allowNetwork: false,
+					stored: { models: [storedOther] },
+					publish: async (publication) => {
+						publications.push(publication);
+						publication.update?.();
+						return true;
+					},
+				}),
+			);
+			expect(sentRequests(network)).toEqual([`${appBaseUrl}/models Bearer cli-key`]);
+			expect(controller.getModels().map((model) => `${model.id} ${model.baseUrl}`)).toEqual([`primed ${appBaseUrl}`]);
+			expect(publications.at(-1)?.persist?.models.map((model) => `${model.id} ${model.baseUrl}`)).toEqual([
+				`primed ${appBaseUrl}`,
+			]);
+		});
+	});
+
+	it.each<{ case: string; env: Record<string, string>; url?: string | boolean; target?: string | boolean }>([
+		{ case: "an invalid ACTUALYZE_URL", env: { ACTUALYZE_URL: "http://actualyze.example.com" } },
+		{
+			case: "ACTUALYZE_URL and ACTUALYZE_TARGET disagreeing",
+			env: { ACTUALYZE_URL: otherServer, ACTUALYZE_TARGET: "app" },
+		},
+		{ case: "ACTUALYZE_TARGET=-", env: { ACTUALYZE_TARGET: "-" } },
+		{ case: "a server flag without a value", env: {}, url: true },
+		{ case: "a target flag without a value", env: {}, target: true },
+	])("sends nothing with $case", async ({ env, url, target }) => {
+		for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({
+			fetch: network,
+			url: () => url,
+			target: () => target,
+			apiKey: commandLineKey,
+		});
+		await expect(controller.primeCatalog({ modelId: "model-a" })).resolves.toBe(false);
+		expect(network).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ case: "lists the named model for production", modelId: "model-a", fetched: false },
+		{ case: "lacks the named model", modelId: "model-c", fetched: true },
+	])("fetches $fetched when the cache $case", async ({ modelId, fetched }) => {
+		const cached = parseCatalog(catalogPayload, appBaseUrl);
+		const network = vi.fn<typeof fetch>(async () => jsonResponse(catalogPayload));
+		const controller = createActualyzeProvider({ fetch: network, apiKey: commandLineKey });
+		await expect(controller.primeCatalog({ modelId, cached })).resolves.toBe(fetched);
+		expect(network).toHaveBeenCalledTimes(fetched ? 1 : 0);
+	});
+});
+
 describe("a server flag given without a value", () => {
 	const flags: Array<{ flag: string; options: { url?: () => true; target?: () => true } }> = [
 		{ flag: "url", options: { url: () => true } },

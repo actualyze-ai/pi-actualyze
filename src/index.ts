@@ -31,6 +31,8 @@ interface CommandLine {
 	 * `--model actualyze/<id>` names, when the command line names one.
 	 */
 	model: string | undefined;
+	/** The `--api-key` value, when the command line names an Actualyze model. */
+	apiKey: string | undefined;
 }
 
 function flagValue(value: unknown): string | boolean | undefined {
@@ -56,7 +58,20 @@ function readCommandLine(): CommandLine {
 	} else if (parsed.model?.toLowerCase().startsWith(prefix) && provider === undefined) {
 		model = parsed.model.slice(prefix.length);
 	}
-	return { url: flagValue(url), target: flagValue(target), model };
+	// pi selects no model for an empty or blank `--model`, as a launcher's
+	// unset variable can give (resolveCliModel, resolveModelReference), so
+	// this counts it as none too.
+	if (model?.trim() === "") model = undefined;
+	// pi gives an inline key to the provider of the model it selects. An
+	// `actualyze/` prefix alone does not settle that provider, since another
+	// provider can list a model whose id has that prefix, so only an explicit
+	// `--provider actualyze` makes the key this provider's.
+	return {
+		url: flagValue(url),
+		target: flagValue(target),
+		model,
+		apiKey: provider === ACTUALYZE_PROVIDER_ID && model !== undefined ? parsed.apiKey : undefined,
+	};
 }
 
 /**
@@ -118,6 +133,34 @@ function storedEntry(): StoredEntry {
 	return { credential: { type, key, env: Object.fromEntries(entries) }, namesServer };
 }
 
+const COMMAND_LINE_KEY_STATE = Symbol.for("pi-actualyze.commandLineKey");
+
+interface CommandLineKeyState {
+	/** Whether pi dropped the command-line key after applying it, as `/logout` does. */
+	dropped: boolean;
+}
+
+/**
+ * The command-line key's state for this command line, shared by every load of
+ * the extension in the process. pi's `/reload` loads the extension again,
+ * possibly from a fresh copy of this module, under the same model runtime, so
+ * a key that `/logout` dropped there must stay dropped. pi's `/new`, `/resume`
+ * and `/fork` also load it again, but with a fresh runtime that applies the
+ * key again once the model resolves, so they take the key as long as it was
+ * not dropped. The state lives on `globalThis` for that reason.
+ */
+function commandLineKeyState(argv: readonly string[]): CommandLineKeyState {
+	const store = globalThis as { [COMMAND_LINE_KEY_STATE]?: WeakMap<readonly string[], CommandLineKeyState> };
+	store[COMMAND_LINE_KEY_STATE] ??= new WeakMap();
+	const states = store[COMMAND_LINE_KEY_STATE];
+	let state = states.get(argv);
+	if (state === undefined) {
+		state = { dropped: false };
+		states.set(argv, state);
+	}
+	return state;
+}
+
 export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void> {
 	pi.registerFlag(ACTUALYZE_URL_FLAG, {
 		description: "Actualyze server address, such as https://actualyze.example.com (default https://app.actualyze.ai)",
@@ -155,9 +198,15 @@ export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void
 		// none of the selected server's cached catalog.
 		return fromArgv(argv());
 	};
+	const keyState = commandLineKeyState(process.argv);
+	const commandLineKey = keyState.dropped ? undefined : argv().apiKey;
 	const controller = createActualyzeProvider({
 		url: () => flag(ACTUALYZE_URL_FLAG, (line) => line.url),
 		target: () => flag(ACTUALYZE_TARGET_FLAG, (line) => line.target),
+		apiKey: () => commandLineKey,
+		onApiKeyDropped: (dropped) => {
+			keyState.dropped = dropped;
+		},
 	});
 	// pi chooses the session's model from the models it holds after its
 	// cache-only startup refresh, before any network refresh, and does not
@@ -169,8 +218,10 @@ export default async function actualyzeExtension(pi: ExtensionAPI): Promise<void
 	// model, or one where pi stores an Actualyze key, fetches the catalog here,
 	// unless pi's cache already holds the endpoint's catalog, listing the
 	// named model if there is one. A pattern pi matches fuzzily or with a
-	// thinking suffix is not an exact id, so it still fetches. ModelRuntime
-	// treats any PI_OFFLINE value as offline.
+	// thinking suffix is not an exact id, so it still fetches. A key the
+	// command line passes with `--api-key` reaches pi only after that choice,
+	// so the provider takes it from argv (see the apiKey option above).
+	// ModelRuntime treats any PI_OFFLINE value as offline.
 	const model = argv().model;
 	const { credential, namesServer } = storedEntry();
 	if ((model !== undefined || credential !== undefined) && process.env.PI_OFFLINE === undefined) {

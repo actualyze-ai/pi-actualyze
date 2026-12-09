@@ -92,6 +92,28 @@ export interface ActualyzeProviderOptions extends ActualyzeClientOptions {
 	 * the same way. Takes precedence over `ACTUALYZE_TARGET`.
 	 */
 	target?: () => string | boolean | undefined;
+	/**
+	 * A key the command line gives this provider, such as pi's `--api-key`
+	 * with `--provider actualyze`. pi uses such a key in place of any stored
+	 * credential once it applies it, after its startup refresh. Until a
+	 * refresh receives that key from pi, bare and without a server setting,
+	 * the catalog fetch at load and each refresh use it in place of the
+	 * credential pi passes, with the endpoint the selection and the
+	 * environment name. After that, pi's credential decides, so a logout that
+	 * drops the key drops it here too. If pi never applies the key, for
+	 * example because the provider has no models, the key keeps standing in
+	 * for pi's credential, and goes only to the server named for it.
+	 */
+	apiKey?: () => string | undefined;
+	/**
+	 * Called with `true` when pi drops the command-line key after applying it,
+	 * as `/logout` does, and with `false` whenever pi passes it to this
+	 * provider again. Only a provider that holds the key can report `false`,
+	 * so a host that leaves a dropped key out of a later provider keeps it
+	 * dropped from then on. pi's `/reload` loads the provider again in the
+	 * same session, where a dropped key must stay out.
+	 */
+	onApiKeyDropped?: (dropped: boolean) => void;
 }
 
 export interface PrimeCatalogOptions {
@@ -120,12 +142,14 @@ export interface ActualyzeProviderController {
 	/**
 	 * Fetch the catalog before pi's startup refresh, install it, and stage it
 	 * so the next refresh that resolves the same key and endpoint persists it,
-	 * as login does. The key and the endpoint come from `credential` when it
-	 * names both. Otherwise they come from the environment alone, which with
-	 * a `credential` happens only when `modelId` is given. Resolves false
-	 * without a request when that source names no key or no endpoint, or when
-	 * `cached` is a non-empty catalog pi will restore for that endpoint and,
-	 * if `modelId` is given, it lists that model.
+	 * as login does. A command-line key (the `apiKey` option) goes to the
+	 * endpoint the selection and the environment name. Otherwise the key and
+	 * the endpoint come from `credential` when it names both, else from the
+	 * environment alone, which with a `credential` happens only when `modelId`
+	 * is given. Resolves false without a request when that source names no
+	 * key or no endpoint, or when `cached` is a non-empty catalog pi will
+	 * restore for that endpoint and, if `modelId` is given, it lists that
+	 * model.
 	 */
 	primeCatalog(options?: PrimeCatalogOptions): Promise<boolean>;
 }
@@ -381,6 +405,16 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 	const streams = openAICompletionsApi();
 	const underlyingFetch = options.fetch ?? globalThis.fetch;
 	const selected = (): Selection => ({ target: options.target?.(), url: options.url?.() });
+	// pi's runtime override: a command-line key with no endpoint of its own.
+	// It stands in for pi's credential only until pi hands it to a refresh
+	// itself; from then on pi's credential decides, so a `/logout` that drops
+	// the key drops it here too.
+	let commandLineApplied = false;
+	const commandLineKey = (): string | undefined => options.apiKey?.() || undefined;
+	const commandLineCredential = (): ApiKeyCredential | undefined => {
+		const key = commandLineApplied ? undefined : commandLineKey();
+		return key ? { type: "api_key", key } : undefined;
+	};
 
 	const installCatalog = (catalog: readonly Model<"openai-completions">[]): void => {
 		models = catalog;
@@ -456,7 +490,26 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 		},
 		getModels: () => models,
 		refreshModels: async (context: RefreshModelsContext): Promise<void> => {
-			const credential = context.credential?.type === "api_key" ? context.credential : undefined;
+			// pi's startup refresh still passes the stored credential, since it
+			// applies a command-line key only afterwards; that key wins until then.
+			const passed = context.credential?.type === "api_key" ? context.credential : undefined;
+			const key = commandLineKey();
+			// Only pi's cache-only phase passes its credential as pi holds it.
+			// Its network phase passes the key with the endpoint env resolve()
+			// returned, so it says nothing about a handoff or a drop.
+			if (key !== undefined && !context.allowNetwork) {
+				// pi's override is the bare key with no env. A saved login that
+				// happens to hold the same key carries its own server and is not
+				// it. Once pi has applied the key, any other credential means pi
+				// dropped it, which only `/logout` does while pi holds an override.
+				if (passed !== undefined && passed.key === key && !namesServer(passed.env)) {
+					commandLineApplied = true;
+					options.onApiKeyDropped?.(false);
+				} else if (commandLineApplied) {
+					options.onApiKeyDropped?.(true);
+				}
+			}
+			const credential = commandLineApplied ? passed : (commandLineCredential() ?? passed);
 			// The last resolved configuration only restores a cached catalog. A
 			// refresh that resolves nothing now, such as after a logout, must
 			// not send that configuration's key anywhere.
@@ -555,21 +608,28 @@ export function createActualyzeProvider(options: ActualyzeProviderOptions = {}):
 		storedNamesServer,
 		signal,
 	}: PrimeCatalogOptions = {}): Promise<boolean> => {
-		// Called before pi resolves auth. A stored credential's fields win
-		// over the environment's in every later refresh, so with both a key
-		// and an endpoint of its own it names the configuration pi's startup
-		// refresh resolves. Its key must not reach an endpoint that only the
-		// environment, a flag or the default chose, so without one of them a
-		// run that names a model fetches with the environment's own key and
-		// endpoint, as it would with no stored credential, and any other run
-		// fetches nothing. When the stored entry holds server settings of any
-		// kind, that fetch gets no default, since resolve() would not send the
-		// environment's key there either.
-		const stored = credential ? storedConfiguration(credential) : undefined;
-		const useEnvironment = credential === undefined || modelId !== undefined;
-		const allowDefault = !(storedNamesServer ?? namesServer(credential?.env));
-		const configuration =
-			stored ?? (useEnvironment ? refreshConfiguration(undefined, selected(), allowDefault) : undefined);
+		// Called before pi resolves auth. A command-line key replaces the
+		// stored credential, as in every refresh. Otherwise a stored
+		// credential's fields win over the environment's in every later
+		// refresh, so with both a key and an endpoint of its own it names the
+		// configuration pi's startup refresh resolves. Its key must not reach
+		// an endpoint that only the environment, a flag or the default chose,
+		// so without one of them a run that names a model fetches with the
+		// environment's own key and endpoint, as it would with no stored
+		// credential, and any other run fetches nothing. When the stored entry
+		// holds server settings of any kind, that fetch gets no default, since
+		// resolve() would not send the environment's key there either.
+		const commandLine = commandLineCredential();
+		let configuration: ResolvedConfiguration | undefined;
+		if (commandLine) {
+			configuration = refreshConfiguration(commandLine, selected());
+		} else {
+			const stored = credential ? storedConfiguration(credential) : undefined;
+			const useEnvironment = credential === undefined || modelId !== undefined;
+			const allowDefault = !(storedNamesServer ?? namesServer(credential?.env));
+			configuration =
+				stored ?? (useEnvironment ? refreshConfiguration(undefined, selected(), allowDefault) : undefined);
+		}
 		if (!configuration) return false;
 		// pi's startup refresh restores a cached catalog only when every entry
 		// belongs to this endpoint (see refreshModels), and then it resolves

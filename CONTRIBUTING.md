@@ -210,6 +210,27 @@ which keeps the environment's own key and endpoint. When the stored entry
 holds any server setting or any value that is not text, even beside a `!` or
 `$` key, that fetch gets no default. On any other start such a credential sends
 nothing.
+
+A key the command line passes with `--api-key` and `--provider actualyze`
+replaces the stored credential in `primeCatalog()` and in each refresh until
+pi itself passes that key, bare and without a server setting, to a refresh.
+pi does so once it applies its runtime override after its startup refresh. A
+saved login that holds the same key with a server of its own does not count,
+and neither does pi's network phase, which passes the key with the endpoint
+env `resolve()` returned. From then on pi's credential decides, so `/logout`
+drops the key here as it does in pi. The handoff and the drop are read only
+from pi's cache-only phase, where pi passes its credential as it holds it.
+The drop is recorded for the process, so a later load of the extension for
+the same command line leaves the key out: `/reload` keeps pi's model runtime,
+whose override `/logout` removed, and `/new`, `/resume` and `/fork` after a
+`/logout` do not take the key either. Without a `/logout`, those commands
+take the key again, as pi applies it again in their fresh runtime. If pi
+never applies the key, for example because the provider has no models, it
+keeps standing in for pi's credential. The key goes to the endpoint the flags
+and the environment name, else production. An `actualyze/` model prefix
+alone does not count, because another provider can own a model ID with that
+prefix and pi would hand the key to that provider.
+
 `index.ts` reads the credential with pi's exported `readStoredCredential()`,
 which leaves the key as written. When pi reads a key itself, it runs one
 that starts with `!` as a shell command and expands `$NAME` in others. The
