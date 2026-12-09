@@ -57,6 +57,7 @@
 		"@biomejs/biome": "2.6.9",
 		"@earendil-works/pi-ai": "1.7.0",
 		"@earendil-works/pi-coding-agent": "1.7.0",
+		"@fast-check/vitest": "0.6.2",
 		"@types/node": "22.20.7",
 		"husky": "9.1.7",
 		"lint-staged": "17.6.3",
