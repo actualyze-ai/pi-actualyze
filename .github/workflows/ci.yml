@@ -23,8 +23,12 @@ jobs:
     with:
       node-versions: '["22", "24"]'
 
-  # The release workflow runs this audit before it publishes. Running it on
-  # every change fails CI on a known advisory before a release tag hits it.
+  # Reports advisories in the lockfile as warnings and in the job summary,
+  # and never fails: the release workflow's own audit still stops a publish
+  # on them. The messages and the summary match tools/check-audit.mjs
+  # --warn-only in actualyze-ai/oss-workflows, except that this job reads
+  # no audit exception file. npm audit reads the lockfile, so nothing is
+  # installed.
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
@@ -47,8 +51,221 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: Install dependencies without running scripts
-        run: npm ci --ignore-scripts
-
       - name: Audit the full dependency tree
-        run: npm audit --audit-level=moderate
+        shell: node {0}
+        run: |
+          const { spawnSync } = require("node:child_process");
+          const { appendFileSync } = require("node:fs");
+
+          const DIRECTORY = ".";
+          const AUDIT_TIMEOUT_MS = 10 * 60_000;
+          const SEVERITY_RANK = { info: 0, low: 1, moderate: 2, high: 3, critical: 4 };
+          const GHSA_IN_URL = /\/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\/?$/iu;
+
+          // An npm audit run that produced no report the check can trust.
+          class AuditToolError extends Error {}
+
+          const isSeverity = (value) => typeof value === "string" && Object.hasOwn(SEVERITY_RANK, value);
+          const normalizeGhsa = (id) => `GHSA${id.slice(4).toLowerCase()}`;
+
+          function describeOutput(result) {
+            const stderr = (result.stderr ?? "").trim().split(/\r?\n/u).slice(-5).join(" / ");
+            return stderr === "" ? `exit status ${result.status}` : `exit status ${result.status}: ${stderr}`;
+          }
+
+          // The highest severity rank of the advisories `name` reaches through `via`, or -1 for none.
+          function strongestAdvisoryRank(vulnerabilities, name, seen = new Set()) {
+            if (seen.has(name)) return -1;
+            seen.add(name);
+            let rank = -1;
+            for (const via of vulnerabilities[name].via) {
+              const viaRank =
+                typeof via === "string" ? strongestAdvisoryRank(vulnerabilities, via, seen) : SEVERITY_RANK[via.severity];
+              rank = Math.max(rank, viaRank);
+            }
+            return rank;
+          }
+
+          // Reads an `npm audit --json` run into a map of advisory ID to
+          // advisory, or throws AuditToolError for anything other than a
+          // complete, self-consistent report.
+          function parseAuditReport(result) {
+            if (result.error) throw new AuditToolError(`npm audit did not run: ${result.error.message}`);
+            if (result.status === null) throw new AuditToolError(`npm audit was stopped by signal ${result.signal}`);
+            let report;
+            try {
+              report = JSON.parse(result.stdout ?? "");
+            } catch {
+              throw new AuditToolError(`npm audit printed no JSON report (${describeOutput(result)})`);
+            }
+            if (report === null || typeof report !== "object" || Array.isArray(report)) {
+              throw new AuditToolError("npm audit printed JSON that is not a report object");
+            }
+            if ("error" in report) {
+              const error = report.error ?? {};
+              const detail = [error.code, error.summary, report.message].filter((part) => part).join(": ");
+              throw new AuditToolError(`npm audit reported an error: ${detail || JSON.stringify(report.error)}`);
+            }
+            if (
+              report.auditReportVersion !== 2 ||
+              report.vulnerabilities === null ||
+              typeof report.vulnerabilities !== "object" ||
+              Array.isArray(report.vulnerabilities)
+            ) {
+              throw new AuditToolError(`unknown npm audit report format (auditReportVersion ${report.auditReportVersion})`);
+            }
+            // npm audit exits 1 when it finds vulnerabilities and 0 when it
+            // finds none; anything else is a failure.
+            if (result.status !== 0 && result.status !== 1) {
+              throw new AuditToolError(`npm audit exited unexpectedly (${describeOutput(result)})`);
+            }
+
+            const vulnerabilities = report.vulnerabilities;
+            const names = Object.keys(vulnerabilities);
+            const counts = Object.fromEntries(Object.keys(SEVERITY_RANK).map((severity) => [severity, 0]));
+            const advisories = new Map();
+            for (const name of names) {
+              const vulnerability = vulnerabilities[name];
+              if (!isSeverity(vulnerability?.severity) || !Array.isArray(vulnerability.via)) {
+                throw new AuditToolError(`unknown npm audit report format for package ${name}`);
+              }
+              counts[vulnerability.severity] += 1;
+              for (const via of vulnerability.via) {
+                if (typeof via === "string") {
+                  if (!Object.hasOwn(vulnerabilities, via)) {
+                    throw new AuditToolError(
+                      `npm audit lists package ${name} as vulnerable through ${via}, which it does not report`,
+                    );
+                  }
+                  continue;
+                }
+                if (via === null || typeof via !== "object" || !isSeverity(via.severity)) {
+                  throw new AuditToolError(`unknown npm audit advisory format under package ${name}`);
+                }
+                const url = typeof via.url === "string" ? via.url : "";
+                const ghsa = GHSA_IN_URL.exec(url)?.[1];
+                const id = ghsa ? normalizeGhsa(ghsa) : url || `npm advisory ${via.source}`;
+                const advisory = advisories.get(id) ?? {
+                  id,
+                  severity: via.severity,
+                  title: typeof via.title === "string" ? via.title : "",
+                  url,
+                  packages: new Set(),
+                };
+                if (SEVERITY_RANK[via.severity] > SEVERITY_RANK[advisory.severity]) advisory.severity = via.severity;
+                advisory.packages.add(typeof via.name === "string" ? via.name : name);
+                advisories.set(id, advisory);
+              }
+            }
+
+            // The summary counts vulnerable packages by severity and must
+            // agree with the package list.
+            const summary = report.metadata?.vulnerabilities;
+            if (summary === null || typeof summary !== "object") {
+              throw new AuditToolError("unknown npm audit report format (no metadata.vulnerabilities summary)");
+            }
+            const mismatch = [...Object.keys(counts), "total"].find(
+              (key) => summary[key] !== (key === "total" ? names.length : counts[key]),
+            );
+            if (mismatch) {
+              throw new AuditToolError(
+                `npm audit's summary lists ${summary[mismatch]} ${mismatch} vulnerabilities but its package list has ${
+                  mismatch === "total" ? names.length : counts[mismatch]
+                }`,
+              );
+            }
+
+            // npm rates a package by the most severe advisory it reaches, so
+            // every package must lead to an advisory at least that severe.
+            for (const name of names) {
+              const rank = strongestAdvisoryRank(vulnerabilities, name);
+              if (rank < 0) throw new AuditToolError(`npm audit lists package ${name} as vulnerable but no advisory for it`);
+              if (rank < SEVERITY_RANK[vulnerabilities[name].severity]) {
+                throw new AuditToolError(
+                  `npm audit rates package ${name} ${vulnerabilities[name].severity} but lists no advisory that severe for it`,
+                );
+              }
+            }
+
+            if (result.status !== 0 && names.length === 0) {
+              throw new AuditToolError(`npm audit found no vulnerabilities but failed (${describeOutput(result)})`);
+            }
+            return advisories;
+          }
+
+          // Runs npm audit over the full tree, whatever the npm configuration omits.
+          function runNpmAudit() {
+            const result = spawnSync("npm", ["audit", "--json", "--include=dev", "--include=optional", "--include=peer"], {
+              encoding: "utf8",
+              maxBuffer: 256 * 1024 * 1024,
+              timeout: AUDIT_TIMEOUT_MS,
+            });
+            if (result.error?.code === "ETIMEDOUT") {
+              const error = new Error(`npm audit did not finish within ${AUDIT_TIMEOUT_MS / 60_000} minutes`);
+              return { status: null, stdout: "", stderr: "", error };
+            }
+            return result;
+          }
+
+          // Escapes text for the data part of a workflow command.
+          const escapeData = (text) =>
+            String(text).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+          const warning = (title, message) =>
+            `::warning title=${escapeData(title).replaceAll(":", "%3A").replaceAll(",", "%2C")}::${escapeData(message)}`;
+
+          // Makes untrusted text safe for one cell of a Markdown table.
+          const cell = (text) =>
+            String(text)
+              .replace(/[\r\n]+/gu, " ")
+              .replaceAll("\\", "\\\\")
+              .replaceAll("|", "\\|");
+          // Links `text` to `url` only when the URL cannot break out of a table cell.
+          const cellLink = (text, url) =>
+            /^https:\/\/[^\s|()<>\\]+$/u.test(url) ? `[${cell(text)}](${url})` : cell(text);
+
+          function describeAdvisory(advisory) {
+            const packages = [...advisory.packages].sort().join(", ");
+            const title = advisory.title ? `: ${advisory.title}` : "";
+            return `${advisory.id} (${advisory.severity}) in ${packages}${title}`;
+          }
+
+          const lines = [];
+          const summary = [`### Dependency audit of \`${cell(DIRECTORY)}\``, ""];
+          let outcome;
+          try {
+            const advisories = parseAuditReport(runNpmAudit());
+            const findings = [...advisories.values()].filter(
+              (advisory) => SEVERITY_RANK[advisory.severity] >= SEVERITY_RANK.moderate,
+            );
+            for (const advisory of findings) {
+              const where = advisory.url ? ` ${advisory.url}` : "";
+              lines.push(warning("Vulnerable dependency", `${DIRECTORY}: ${describeAdvisory(advisory)}${where}`));
+            }
+            if (findings.length > 0) {
+              summary.push("| Advisory | Severity | Packages | Title |", "| --- | --- | --- | --- |");
+              for (const advisory of findings) {
+                const packages = cell([...advisory.packages].sort().join(", "));
+                summary.push(
+                  `| ${cellLink(advisory.id, advisory.url)} | ${advisory.severity} | ${packages} | ${cell(advisory.title)} |`,
+                );
+              }
+              summary.push("");
+            }
+            outcome = `${findings.length} findings, 0 excepted, 0 invalid exceptions`;
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            lines.push(warning("Audit could not run", `${DIRECTORY}: ${message}`));
+            summary.push(`The audit could not run: ${cell(message)}`, "");
+            outcome = "the audit could not run";
+          }
+          lines.push(`Audit result: ${outcome}.`);
+          summary.push(`Result: ${outcome}.`, "");
+
+          for (const line of lines) console.log(line);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            try {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary.join("\n")}\n`);
+            } catch (error) {
+              console.log(warning("No job summary", `cannot write the job summary: ${error.message}`));
+            }
+          }
