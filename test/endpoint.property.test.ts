@@ -341,7 +341,9 @@ describe("Actualyze target labels over generated input", () => {
 		(value) => {
 			const baseUrl = outcomeOf(() => actualyzeBaseUrl(value));
 			if (baseUrl === undefined) return;
-			expect(baseUrl).toMatch(/^https:\/\/[a-z0-9-]+\.actualyze\.ai\/openai\/v1$/u);
+			const suffix = `.actualyze.ai${ACTUALYZE_API_PATH}`;
+			expect(baseUrl.endsWith(suffix)).toBe(true);
+			expect(baseUrl.slice(0, -suffix.length)).toMatch(/^https:\/\/[a-z0-9-]+$/u);
 		},
 	);
 
