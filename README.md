@@ -105,7 +105,7 @@ pi install npm:pi-actualyze
 To pin a version:
 
 ```bash
-pi install npm:pi-actualyze@3.0.0
+pi install npm:pi-actualyze@4.0.0
 ```
 
 Uninstall with:
