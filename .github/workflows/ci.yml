@@ -24,7 +24,7 @@ jobs:
       node-versions: '["22", "24"]'
 
   # Reports advisories in the lockfile as warnings and in the job summary.
-  # Neither an advisory nor an npm audit error fails the check; the release
+  # Neither an advisory nor an npm audit error fails the check. The release
   # workflow's own audit still stops a publish on them. The messages and
   # the summary match tools/check-audit.mjs --warn-only in
   # actualyze-ai/oss-workflows, except that this job reads no audit

@@ -57,7 +57,7 @@ by commit SHA. Read that repository's README before changing a caller.
 
 Neither an advisory nor an `npm audit` error fails the audit job in `ci.yml`. It
 shows each advisory of moderate or higher severity as a warning and in the job
-summary, and it warns when `npm audit` can't produce a report. The release
+summary. It also warns when `npm audit` can't produce a report. The release
 workflow's audit still fails on those advisories, so they block a publish until
 they are fixed.
 
