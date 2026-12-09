@@ -436,6 +436,26 @@ the active key, but without the guarded transport, the endpoint checks, or the
 attribution header. Load the list with `/login actualyze` or interactive pi
 before relying on an override.
 
+### Limits on Virtual Models and Model Groups
+
+Actualyze advertises `context_window` and `max_output_tokens` as the largest
+values among the routes your key can reach. For a Virtual Model or Model Group
+whose members have different limits, pi's `contextWindow` and `maxTokens` are
+the largest member's values.
+
+On every request pi asks for `maxTokens` output tokens, sent as
+`max_completion_tokens`, and asks for fewer only when the conversation leaves
+less room in the context window. Actualyze skips a member whose output limit is
+below the number pi asks for. Members with smaller output limits therefore serve
+a request only once the conversation is long enough that pi asks for less. The
+provider can't see member limits, so it can't lower the request for them.
+
+To have a model with a smaller output limit serve your requests, pick it
+directly in `/model` if your key lists it. You can also lower `maxTokens` for
+the Virtual Model or Model Group with `modelOverrides`, as shown under
+[Missing Limits](#missing-limits). pi then asks for at most that many tokens
+from every member, so answers from the larger members are capped too.
+
 ### Pricing
 
 Actualyze lists each model's cost in US dollars per million tokens, the unit pi
