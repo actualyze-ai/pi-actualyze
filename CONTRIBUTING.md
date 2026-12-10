@@ -59,6 +59,43 @@ The release workflow and the daily scan audit the full tree and fail on any
 advisory of moderate or higher severity, so an advisory blocks a publish until
 it is fixed.
 
+## Dependency overrides
+
+`overrides` in `package.json` set a minimum fixed version for packages that
+`@earendil-works/pi-coding-agent` pins below it. They change only the
+development tree, because the pi packages are peer dependencies and npm applies
+overrides only in the root project. The key names pi-coding-agent without a
+version, so the overrides keep applying when Dependabot moves the pi packages.
+Each one comes out when pi's own pin moves past the fixed version. After
+removing one, check that `npm ls <package> --all` shows no affected version and
+that `npm audit --audit-level=low` passes.
+
+- `cross-spawn` ^7.1.1. pi-coding-agent and pi-mcp 1.7.0 pin cross-spawn
+  7.0.6, which GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh (high) and
+  GHSA-w3gc-668g-rf8f (high) affect. pi 1.8.0 pins 7.1.2
+  ([earendil-works/pi#12780](https://github.com/earendil-works/pi/pull/12780)).
+  Remove the override once the lockfile has pi-coding-agent 1.8.0 or later.
+- `minimatch` ^11.0.8. pi-coding-agent 1.7.0 pins minimatch 11.0.3, which
+  GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 (moderate) and
+  GHSA-hqmv-qgp3-jx75 (moderate) affect. pi 1.8.0 and 1.9.0 pin 11.0.9, which
+  GHSA-3924-r96c-gp9w (low, fixed in 11.0.10) still affects. That pin was
+  reported in
+  [earendil-works/pi#12870](https://github.com/earendil-works/pi/issues/12870),
+  which was closed without a fix. The lockfile resolves 11.0.12. Remove the
+  override once a pi release pins minimatch 11.0.10 or later and the lockfile
+  has that release.
+- `undici` ^8.14.1. pi-coding-agent pins undici exactly to 8.12.4, up to and
+  including 1.9.0. [undici 8.14.1](https://github.com/nodejs/undici/releases/tag/v8.14.1)
+  fixes 13 advisories that affect 8.12.4, among them GHSA-8gc2-q8ww-ghwg and
+  GHSA-5p8q-mfqp-v63m. The undici repository publishes them, but the GitHub
+  Advisory Database does not list them yet, so `npm audit` does not report
+  them. The pin was reported in
+  [earendil-works/pi#12836](https://github.com/earendil-works/pi/issues/12836),
+  which was closed without a fix. The override also keeps the development tree
+  on the same undici as this package's own `undici` dependency. Remove the
+  override once a pi release pins undici 8.14.1 or later and the lockfile has
+  that release.
+
 ## Architecture
 
 The package registers one dynamic `Provider<"openai-completions">` with pi.
