@@ -76,15 +76,15 @@ Dependabot moves the pi packages. After removing one, check that
   GHSA-w3gc-668g-rf8f (high) affect. pi-coding-agent and pi-mcp 1.8.0 pin 7.1.2
   ([earendil-works/pi#12780](https://github.com/earendil-works/pi/pull/12780)).
   Remove the override once the lockfile has pi-coding-agent 1.8.0 or later.
-- `minimatch` ^11.0.8. pi-coding-agent 1.7.0 pins minimatch 11.0.3, which
+- `minimatch` ^11.0.10. pi-coding-agent 1.7.0 pins minimatch 11.0.3, which
   GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 (moderate) and
   GHSA-hqmv-qgp3-jx75 (moderate) affect. pi-coding-agent 1.8.0 and 1.9.0 pin
   11.0.9, which GHSA-3924-r96c-gp9w (low, fixed in 11.0.10) still affects. That
   pin was reported in
   [earendil-works/pi#12870](https://github.com/earendil-works/pi/issues/12870),
-  which was closed without a fix. The override's floor of 11.0.8 is below that
-  fix, but the lockfile resolves 11.0.12. Remove the override once a pi release
-  pins minimatch 11.0.10 or later and the lockfile has that release.
+  which was closed without a fix. The override's floor is that fix. The
+  lockfile resolves 11.0.12. Remove the override once a pi release pins
+  minimatch 11.0.10 or later and the lockfile has that release.
 - `undici` ^8.14.1. pi-coding-agent 1.6.0 through 1.9.0 pin undici exactly to
   8.12.4. [undici 8.14.1](https://github.com/nodejs/undici/releases/tag/v8.14.1)
   fixes 13 advisories that affect 8.12.4, among them GHSA-8gc2-q8ww-ghwg and
