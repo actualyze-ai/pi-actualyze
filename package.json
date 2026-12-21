@@ -54,13 +54,13 @@
 		"@earendil-works/pi-coding-agent": ">=1.0.0"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.9",
+		"@biomejs/biome": "2.6.11",
 		"@earendil-works/pi-ai": "1.7.0",
 		"@earendil-works/pi-coding-agent": "1.7.0",
 		"@fast-check/vitest": "0.6.2",
-		"@types/node": "22.20.7",
+		"@types/node": "22.20.8",
 		"husky": "9.1.7",
-		"lint-staged": "17.6.3",
+		"lint-staged": "17.7.0",
 		"typescript": "7.0.2",
 		"vitest": "5.1.2"
 	},
