@@ -68,6 +68,7 @@
 		"@earendil-works/pi-coding-agent": {
 			"cross-spawn": "^7.1.1",
 			"minimatch": "^11.0.10",
+			"semver": "^7.8.6",
 			"undici": "^8.14.1"
 		}
 	},

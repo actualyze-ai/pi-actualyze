@@ -62,7 +62,7 @@ it is fixed.
 ## Dependency overrides
 
 `overrides` in `package.json` replace the versions that
-`@earendil-works/pi-coding-agent` pins for three packages with ranges that the
+`@earendil-works/pi-coding-agent` pins for four packages with ranges that the
 lockfile resolves to versions without the advisories below. npm reads
 `overrides` only from the root project, so they change only this repository's
 development tree. People who install this package get pi's own pins. The key
@@ -85,6 +85,10 @@ Dependabot moves the pi packages. After removing one, check that
   which was closed without a fix. The override's floor is that fix. The
   lockfile resolves 11.0.12. Remove the override once a pi release pins
   minimatch 11.0.10 or later and the lockfile has that release.
+- `semver` ^7.8.6. pi-coding-agent 1.7.0 through 1.11.0 pin semver 7.8.5, which
+  GHSA-rfgr-cjwv-66j6 (moderate, fixed in 7.8.6) affects. pi-coding-agent 1.12.0
+  pins 7.8.6. Remove the override once the lockfile has pi-coding-agent 1.12.0
+  or later.
 - `undici` ^8.14.1. pi-coding-agent 1.6.0 through 1.9.0 pin undici exactly to
   8.12.4. [undici 8.14.1](https://github.com/nodejs/undici/releases/tag/v8.14.1)
   fixes 13 advisories that affect 8.12.4, among them GHSA-8gc2-q8ww-ghwg and
