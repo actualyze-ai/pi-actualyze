@@ -25,7 +25,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const NPM_REGISTRY = "https://registry.npmjs.org";
+/** Ends in a slash, so that nothing appended to it can change the host. */
+const NPM_REGISTRY = "https://registry.npmjs.org/";
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 const MODEL = "load-test-model";
 const KEY = "load-test-key";
@@ -148,11 +149,15 @@ async function serve(handler: RequestListener): Promise<LocalServer> {
 	};
 }
 
-/** An npm registry that offers only `candidate` under its name and passes every other request on to npm. */
+/** An npm registry that offers only `candidate` under its name and passes every other read on to npm. */
 function registryHandler({ manifest, tarball }: Candidate): RequestListener {
 	const tarballPath = `/${manifest.name}/-/${manifest.name}-${manifest.version}.tgz`;
 	return async (request, response) => {
 		const path = request.url ?? "/";
+		if (request.method !== "GET" || !path.startsWith("/")) {
+			response.writeHead(400).end();
+			return;
+		}
 		if (path === `/${manifest.name}`) {
 			const dist = { tarball: `http://${request.headers.host}${tarballPath}`, integrity: integrity(tarball) };
 			response.writeHead(200, { "content-type": "application/json" });
@@ -170,8 +175,7 @@ function registryHandler({ manifest, tarball }: Candidate): RequestListener {
 			return;
 		}
 		try {
-			const upstream = await fetch(`${NPM_REGISTRY}${path}`, {
-				method: request.method,
+			const upstream = await fetch(`${NPM_REGISTRY}${path.slice(1)}`, {
 				headers: { accept: request.headers.accept ?? "*/*" },
 			});
 			const body = Buffer.from(await upstream.arrayBuffer());
@@ -334,7 +338,7 @@ function oldestSupported(manifest: Manifest): string {
 }
 
 async function newestPublished(): Promise<string> {
-	const response = await fetch(`${NPM_REGISTRY}/${PI_PACKAGE}/latest`);
+	const response = await fetch(`${NPM_REGISTRY}${PI_PACKAGE}/latest`);
 	if (!response.ok) throw new Error(`npm answered ${response.status} for the latest ${PI_PACKAGE}`);
 	return ((await response.json()) as Manifest).version;
 }
