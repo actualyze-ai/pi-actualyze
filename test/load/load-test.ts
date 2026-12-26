@@ -162,16 +162,20 @@ async function serve(handler: RequestListener): Promise<LocalServer> {
  * An npm registry that offers `candidate` and the packages it depends on, which
  * it reads from npm. It answers only paths it knows from the candidate's
  * manifest and from npm's documents about those dependencies, so a request
- * can't choose what is fetched.
+ * can't choose what is fetched. Peer dependencies are left out, because pi
+ * provides them and installs packages with `--legacy-peer-deps`.
  */
 function registryHandler({ manifest, tarball }: Candidate): RequestListener {
 	const tarballPath = `/${manifest.name}/-/${manifest.name}-${manifest.version}.tgz`;
 	/** The npm address behind each path. */
 	const addresses = new Map<string, string>();
 	const offer = (dependent: Dependencies): void => {
-		for (const name of Object.keys({ ...dependent.dependencies, ...dependent.optionalDependencies })) {
-			// npm asks for `@scope/name` as `/@scope%2fname`.
-			addresses.set(`/${name.replace("/", "%2f")}`, `${NPM_REGISTRY}${name}`);
+		const all = { ...dependent.dependencies, ...dependent.optionalDependencies };
+		for (const [key, range] of Object.entries(all)) {
+			// For an alias such as `"key": "npm:name@^1"`, npm asks for `name`. It
+			// asks for `@scope/name` as `/@scope%2fname`.
+			const name = /^npm:(@?[^@]+)/u.exec(range)?.[1] ?? key;
+			addresses.set(`/${name.replaceAll("/", "%2f")}`, `${NPM_REGISTRY}${name}`);
 		}
 	};
 	offer(manifest);
