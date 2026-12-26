@@ -25,7 +25,6 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-/** Ends in a slash, so that nothing appended to it can change the host. */
 const NPM_REGISTRY = "https://registry.npmjs.org/";
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 const MODEL = "load-test-model";
@@ -34,11 +33,21 @@ const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
 const LOAD_ERROR = /Failed to load extension|ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)/u;
 
-interface Manifest {
+interface Dependencies {
+	dependencies?: Record<string, string>;
+	optionalDependencies?: Record<string, string>;
+}
+
+interface Manifest extends Dependencies {
 	name: string;
 	version: string;
 	peerDependencies: Record<string, string>;
 	pi: { extensions: string[] };
+}
+
+/** The part of npm's document about a package that the registry reads. */
+interface PackageDocument {
+	versions?: Record<string, Dependencies & { dist: { tarball: string } }>;
 }
 
 interface Candidate {
@@ -149,15 +158,25 @@ async function serve(handler: RequestListener): Promise<LocalServer> {
 	};
 }
 
-/** An npm registry that offers only `candidate` under its name and passes every other read on to npm. */
+/**
+ * An npm registry that offers `candidate` and the packages it depends on, which
+ * it reads from npm. It answers only paths it knows from the candidate's
+ * manifest and from npm's documents about those dependencies, so a request
+ * can't choose what is fetched.
+ */
 function registryHandler({ manifest, tarball }: Candidate): RequestListener {
 	const tarballPath = `/${manifest.name}/-/${manifest.name}-${manifest.version}.tgz`;
+	/** The npm address behind each path. */
+	const addresses = new Map<string, string>();
+	const offer = (dependent: Dependencies): void => {
+		for (const name of Object.keys({ ...dependent.dependencies, ...dependent.optionalDependencies })) {
+			// npm asks for `@scope/name` as `/@scope%2fname`.
+			addresses.set(`/${name.replace("/", "%2f")}`, `${NPM_REGISTRY}${name}`);
+		}
+	};
+	offer(manifest);
 	return async (request, response) => {
 		const path = request.url ?? "/";
-		if (request.method !== "GET" || !path.startsWith("/")) {
-			response.writeHead(400).end();
-			return;
-		}
 		if (path === `/${manifest.name}`) {
 			const dist = { tarball: `http://${request.headers.host}${tarballPath}`, integrity: integrity(tarball) };
 			response.writeHead(200, { "content-type": "application/json" });
@@ -174,12 +193,23 @@ function registryHandler({ manifest, tarball }: Candidate): RequestListener {
 			response.end(tarball);
 			return;
 		}
+		const address = addresses.get(path);
+		if (address === undefined) {
+			response.writeHead(404).end();
+			return;
+		}
 		try {
-			const upstream = await fetch(`${NPM_REGISTRY}${path.slice(1)}`, {
-				headers: { accept: request.headers.accept ?? "*/*" },
-			});
+			const upstream = await fetch(address);
 			const body = Buffer.from(await upstream.arrayBuffer());
-			response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "" });
+			const type = upstream.headers.get("content-type") ?? "";
+			if (type.includes("json")) {
+				const { versions = {} } = JSON.parse(body.toString("utf8")) as PackageDocument;
+				for (const version of Object.values(versions)) {
+					offer(version);
+					addresses.set(new URL(version.dist.tarball).pathname, version.dist.tarball);
+				}
+			}
+			response.writeHead(upstream.status, { "content-type": type });
 			response.end(body);
 		} catch {
 			response.writeHead(502).end();
