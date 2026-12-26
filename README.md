@@ -799,6 +799,7 @@ Useful commands:
 | `npm test`              | Offline unit, lifecycle, and contract tests    |
 | `npm run build`         | Build JavaScript and declarations into `dist/` |
 | `npm run pack:check`    | Inspect the npm package allowlist              |
+| `npm pack`              | Pack the tarball and load-test it in pi        |
 | `npm run test:live`     | Explicit credential-gated live tests           |
 | `npm run test:contract` | Catalog contract test against a live endpoint  |
 
