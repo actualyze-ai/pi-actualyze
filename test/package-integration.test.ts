@@ -236,6 +236,11 @@ describe("pi package integration", () => {
 			},
 		);
 		expect(pack.status, pack.stderr).toBe(0);
+		// npm runs the load test after packing. Without its `postpack` script, or
+		// with `ignore-scripts` set, a release would skip it and still succeed.
+		expect(pack.stderr, "npm did not run `postpack`, check the script and npm's `ignore-scripts` setting").toContain(
+			"Load test skipped: a dry run writes no tarball.",
+		);
 		const [report] = JSON.parse(pack.stdout) as [{ files: Array<{ path: string }> }];
 		const paths = report.files.map((file) => file.path);
 		expect(paths.length).toBeGreaterThan(0);

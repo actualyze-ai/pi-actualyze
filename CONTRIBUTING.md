@@ -33,24 +33,25 @@ pi --no-extensions -e .
 
 ## Development workflow
 
-| Where                        | What runs                                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                       |
-| `pre-push` hook              | `npm run check`                                                                                       |
-| CI (`ci.yml`)                | `npm ci`, `npm run check`, and `npm audit signatures` on Node 22 and 24, plus actionlint and zizmor   |
-| CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                        |
-| CI (`dependency-review.yml`) | Blocks pull requests that add denied, disallowed-license or moderate-or-worse vulnerable dependencies |
-| CI (`vuln-scan.yml`)         | Daily audit, signatures and provenance check. Scheduled failures open or update a `vuln-scan` issue   |
-| CI (`compat.yml`)            | Daily tests against pi's pinned, `latest`, and `next` releases; failures open a `compat` issue        |
-| CI (`contract-tests.yml`)    | Daily `npm run test:contract` against a live endpoint from the `contract-tests` environment           |
-| CI (`scorecard.yml`)         | OpenSSF Scorecard, weekly and on pushes to `main`                                                     |
-| CI (`release.yml`)           | On `v*` tags: the release checks, then `npm publish` and a draft GitHub Release after approval        |
-| CI (`finalize-release.yml`)  | Run by hand after the release: checks the npm version and the draft, then publishes the draft         |
-| Never automatically          | Live tests (`npm run test:live`), which spend real credentials and money                              |
+| Where                        | What runs                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `pre-commit` hook            | Biome lint/format on staged files (lint-staged)                                                                                |
+| `pre-push` hook              | `npm run check`                                                                                                                |
+| CI (`ci.yml`)                | `npm ci`, `npm run check` and `npm audit signatures` on Node 22 and 24, the [load test](#load-test), actionlint and zizmor     |
+| CI (`codeql.yml`)            | CodeQL for JavaScript/TypeScript and the workflows, on every change and weekly                                                 |
+| CI (`dependency-review.yml`) | Blocks pull requests that add denied, disallowed-license or moderate-or-worse vulnerable dependencies                          |
+| CI (`vuln-scan.yml`)         | Daily audit, signatures and provenance check. Scheduled failures open or update a `vuln-scan` issue                            |
+| CI (`compat.yml`)            | Daily tests against pi's pinned, `latest`, and `next` releases; failures open a `compat` issue                                 |
+| CI (`contract-tests.yml`)    | Daily `npm run test:contract` against a live endpoint from the `contract-tests` environment                                    |
+| CI (`scorecard.yml`)         | OpenSSF Scorecard, weekly and on pushes to `main`                                                                              |
+| CI (`release.yml`)           | On `v*` tags: the release checks and the [load test](#load-test), then `npm publish` and a draft GitHub Release after approval |
+| CI (`finalize-release.yml`)  | Run by hand after the release: checks the npm version and the draft, then publishes the draft                                  |
+| Never automatically          | Live tests (`npm run test:live`), which spend real credentials and money                                                       |
 
 Every workflow is a thin caller of a reusable workflow in
 [actualyze-ai/oss-workflows](https://github.com/actualyze-ai/oss-workflows), pinned
-by commit SHA. Read that repository's README before changing a caller.
+by commit SHA. The one exception is the load test job in `ci.yml`. Read that
+repository's README before changing a caller.
 
 Pull requests run no dependency audit. Dependency review blocks a pull request
 that adds a dependency with an advisory of moderate or higher severity.
@@ -362,6 +363,7 @@ superseded refresh belongs inside `update`, not before the publish call.
 ```bash
 npm test            # offline suite (excludes test/live.test.ts)
 npm run test:live   # explicit, credential-gated live tests
+npm pack            # packs the tarball and load-tests it in pi
 ```
 
 Tests derive from decision logic and error paths, not coverage targets.
@@ -377,6 +379,46 @@ proof that no second request carries credentials, redaction of keys from
 every error path, a secret scan of the packed artifact, and hostile
 catalog inputs (control characters, dot segments, oversized and
 non-encodable IDs).
+
+### Load test
+
+The offline suite runs pi on the source tree, so it can't notice a package that
+was packed without a file or a dependency it needs. `npm pack` checks that. Once
+it has written the tarball, npm runs `test/load/load-test.ts` as the `postpack`
+script. A failure there makes `npm pack` fail.
+
+The test installs the tarball with `pi install` in clean copies of the oldest pi
+that the peer dependency range accepts and of npm's `latest`. In each copy pi
+itself must show that the extension works.
+
+- `pi list` shows the package at the packed version.
+- `pi --help` lists the flags that the extension registers.
+- `pi -p` prints the answer of a mock Actualyze server that the test starts.
+- `pi --list-models` lists that server's model.
+
+pi skips a package whose entry file is missing without printing an error. The
+test therefore also installs a copy of the tarball without that file and fails
+if pi seems to load it.
+
+The release workflow packs with `npm pack` in its build job. A failed load test
+stops that job before it uploads the tarball, so nothing is published. The
+publish job then publishes the same tarball that passed. CI runs the same
+command on every pull request. Because the test uses npm's `latest` pi, a broken
+pi release can fail it without a change here.
+
+npm skips the test when scripts are off. The `load test` job fails if the test
+didn't run. So does `npm run check`, which the release runs before it packs, if
+the `postpack` script is missing or `.npmrc` sets `ignore-scripts`. Neither sees
+a `--ignore-scripts` flag inside the shared release workflow. When you move the
+`oss-workflows` pin, check that `release-npm.yml` still packs without it.
+
+To run the test locally, run `npm pack` on macOS or Linux. It needs direct
+access to the npm registry but no API key. Everything it installs and writes
+goes into a temporary folder that it removes at the end. pi starts with an empty
+environment and its own home folder. Your pi installation, settings and running
+sessions are not involved. `npm pack` leaves `pi-actualyze-<version>.tgz` in the
+current folder, which git ignores. `npm pack --ignore-scripts` packs without the
+test.
 
 ## Commit messages
 

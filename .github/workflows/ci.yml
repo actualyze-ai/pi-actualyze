@@ -22,3 +22,40 @@ jobs:
       security-events: write
     with:
       node-versions: '["22", "24"]'
+
+  # Packs the package with the command and the Node.js version of the release
+  # workflow's build job, so the load test that gates a release also runs on
+  # every change. Nothing is installed first, because the package has no build
+  # output and the test uses only Node.js itself.
+  load-test:
+    name: load test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      # npm pack also succeeds when npm skips the load test, so the test's own
+      # result has to be there.
+      - name: Pack and load the tarball in pi
+        shell: bash
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP" 2>&1 | tee "$RUNNER_TEMP/load-test.log"
+          if ! grep -Fqx "Load test passed." "$RUNNER_TEMP/load-test.log"; then
+            echo "::error::npm pack did not run the load test"
+            exit 1
+          fi

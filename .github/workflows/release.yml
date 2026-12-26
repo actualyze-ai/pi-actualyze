@@ -13,6 +13,9 @@ concurrency:
 jobs:
   release:
     name: release
+    # The build job's `npm pack` runs the load test as npm's postpack script.
+    # Before moving this pin, check that the new version still packs without
+    # `--ignore-scripts`, or releases skip the load test.
     uses: actualyze-ai/oss-workflows/.github/workflows/release-npm.yml@a6b9bf776f63de7c3a3c487eff19053056b33afe # v2.0.0
     permissions:
       contents: write
