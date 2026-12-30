@@ -77,15 +77,14 @@ Dependabot moves the pi packages. After removing one, check that
   GHSA-w3gc-668g-rf8f (high) affect. pi-coding-agent and pi-mcp 1.8.0 pin 7.1.2
   ([earendil-works/pi#12780](https://github.com/earendil-works/pi/pull/12780)).
   Remove the override once the lockfile has pi-coding-agent 1.8.0 or later.
-- `minimatch` ^11.0.10. pi-coding-agent 1.7.0 pins minimatch 11.0.3, which
-  GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 (moderate) and
-  GHSA-hqmv-qgp3-jx75 (moderate) affect. pi-coding-agent 1.8.0 and 1.9.0 pin
-  11.0.9, which GHSA-3924-r96c-gp9w (low, fixed in 11.0.10) still affects. That
-  pin was reported in
-  [earendil-works/pi#12870](https://github.com/earendil-works/pi/issues/12870),
-  which was closed without a fix. The override's floor is that fix. The
-  lockfile resolves 11.0.12. Remove the override once a pi release pins
-  minimatch 11.0.10 or later and the lockfile has that release.
+- `minimatch` ^11.0.31. pi-coding-agent 1.10.0 pins minimatch 11.0.9, and
+  1.11.0 and 1.12.0 pin 11.0.13. GHSA-p9q2-3w37-w9wr (moderate, fixed in
+  11.0.25) affects both. The override's floor also fixes
+  [GHSA-j45f-28x4-x885](https://github.com/isaacs/minimatch/security/advisories/GHSA-j45f-28x4-x885)
+  (low), which affects 11.0.0 through 11.0.30. The minimatch repository
+  publishes it, but as of December 2026 the GitHub Advisory Database does not
+  list it, so `npm audit` does not report it. Remove the override once a pi
+  release pins minimatch 11.0.31 or later and the lockfile has that release.
 - `semver` ^7.8.6. pi-coding-agent 1.7.0 through 1.11.0 pin semver 7.8.5, which
   GHSA-rfgr-cjwv-66j6 (moderate, fixed in 7.8.6) affects. pi-coding-agent 1.12.0
   pins 7.8.6. Remove the override once the lockfile has pi-coding-agent 1.12.0
