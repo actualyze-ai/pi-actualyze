@@ -63,7 +63,7 @@ it is fixed.
 ## Dependency overrides
 
 `overrides` in `package.json` replace the versions that
-`@earendil-works/pi-coding-agent` pins for four packages with ranges that the
+`@earendil-works/pi-coding-agent` pins for five packages with ranges that the
 lockfile resolves to versions without the advisories below. npm reads
 `overrides` only from the root project, so they change only this repository's
 development tree. People who install this package get pi's own pins. The key
@@ -72,6 +72,13 @@ Dependabot moves the pi packages. After removing one, check that
 `npm ls <package> --all` shows no affected version and that
 `npm audit --audit-level=low` passes.
 
+- `brace-expansion` ^5.0.13. pi-coding-agent 1.10.0 through 1.12.0 pin
+  brace-expansion 5.0.12, which
+  [GHSA-6jwq-xf8q-xcwh](https://github.com/juliangruber/brace-expansion/security/advisories/GHSA-6jwq-xf8q-xcwh)
+  (high, fixed in 5.0.13) affects. The brace-expansion repository publishes it,
+  but as of December 2026 the GitHub Advisory Database does not list it, so
+  `npm audit` does not report it. Remove the override once a pi release pins
+  brace-expansion 5.0.13 or later and the lockfile has that release.
 - `cross-spawn` ^7.1.1. pi-coding-agent and pi-mcp 1.7.0 pin cross-spawn
   7.0.6, which GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh (high) and
   GHSA-w3gc-668g-rf8f (high) affect. pi-coding-agent and pi-mcp 1.8.0 pin 7.1.2
